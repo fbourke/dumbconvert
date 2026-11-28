@@ -1688,6 +1688,73 @@ class LightSettingTest(AppTestCase):
         self.assertTrue(all(p.settings.light == "white" for p in win.photos))
 
 
+class ClippingTest(AppTestCase):
+    """Lightroom's clipping view: what clips shows on the photo, red highlights and blue shadows."""
+
+    RED = app.engine.CLIP_HIGH
+
+    @staticmethod
+    def pixels(img):
+        import numpy as np
+        from PySide6.QtGui import QImage
+        img = img.convertToFormat(QImage.Format_RGB888)
+        a = np.frombuffer(img.constBits(), np.uint8).reshape(img.height(), img.bytesPerLine())
+        return a[:, :img.width() * 3].reshape(img.height(), img.width(), 3).copy()
+
+    def red(self, img) -> float:
+        return float((self.pixels(img) == self.RED).all(-1).mean())
+
+    def wait_for(self, cond, seconds=30.0):
+        end = time.time() + seconds
+        while time.time() < end and not cond():
+            pump(0.05)
+        return cond()
+
+    def test_the_key_is_h_in_the_view_group(self):
+        from simpleneg import keys
+        self.assertEqual(keys.DEFAULT_BINDINGS.get("H"), "clipping")
+        self.assertEqual(keys.ACTION_BY_ID["clipping"].group, "view")
+        keys.save({"Q": "adjust_density"})                 # a layout saved before the action existed
+        self.addCleanup(keys.save, dict(keys.DEFAULT_BINDINGS))
+        self.assertEqual(keys.load().get("H"), "clipping", "an older layout does not get the new key")
+
+    def test_clipping_shows_on_the_photo_at_fit_and_zoomed(self):
+        win = self.open_frame(dust=False)
+        pv = win.preview
+        win.exposure_slider.set_value(1.0)                 # two stops brighter: the highlights blow out
+        win.on_setting_changed()
+        idle(win)
+        self.assertLess(self.red(pv.grab().toImage()), 0.001)
+        pv.setFocus()
+        QTest.keyClick(pv, Qt.Key_H)
+        idle(win)
+        self.assertTrue(pv.clipping)
+        self.assertIsNot(pv.painted(pv.source), pv.source, "the photo is not painted")
+        red = self.red(pv.grab().toImage())
+        self.assertGreater(red, 0.05, "no red on the photo")
+        # live: an edit renders its clipping with it (one stop less: no pixel is white in all three channels)
+        win.exposure_slider.set_value(0.5)
+        win.on_setting_changed()
+        idle(win)
+        self.assertIsNot(pv.painted(pv.source), pv.source, "an edit lost the clipping")
+        self.assertLess(self.red(pv.grab().toImage()), red / 4, "an edit did not update the clipping")
+        win.exposure_slider.set_value(1.0)
+        win.on_setting_changed()
+        idle(win)
+        # zoomed in, the full-resolution picture shows it too (the window background draws it)
+        pv.zoom_at(pv.max_zoom())
+        self.assertTrue(self.wait_for(lambda: pv.hires is not None and pv.painted(pv.hires) is not pv.hires),
+                        "the full-resolution picture has no clipping")
+        self.assertGreater(self.red(win.backdrop.grab().toImage()), 0.002, "no red on the zoomed photo")
+        pv.reset_zoom()
+        idle(win)
+        QTest.keyClick(pv, Qt.Key_H)
+        idle(win)
+        self.assertFalse(pv.clipping)
+        self.assertIs(pv.painted(pv.source), pv.source)
+        self.assertLess(self.red(pv.grab().toImage()), 0.001, "the red stayed")
+
+
 class LogTest(unittest.TestCase):
     def test_errors_go_to_a_log_without_console(self):
         # Windows runs the app with pythonw: no console, so errors go to a log file

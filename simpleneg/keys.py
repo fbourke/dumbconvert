@@ -87,6 +87,7 @@ ACTIONS = [
     Action("before", "Before (hold): the automatic conversion", "Before", "view", hold=True),
     Action("border", "White border on / off", "Border", "view"),
     Action("original", "Original scan (before conversion) on / off", "Orig.", "view"),
+    Action("clipping", "Clipping on / off: highlights at white in red, shadows at black in blue", "Clip", "view"),
     Action("copy", "Copy settings", "Copy", "other"),
     Action("paste", "Paste settings to selected frames", "Paste", "other"),
     Action("sync_roll", "Sync Roll: send this frame's edits to the whole group", "Sync", "other"),
@@ -111,6 +112,7 @@ GROUP_COLORS = {"frames": "#1b8796", "density": "#77797f", "cyan": "#1c8fc0", "m
 #     A  S  D        Cyan · Magenta · Yellow                (hold, then up / down)
 #     Z  X  C  V  B  N  M      zoom · crop · auto crop · level · before (hold) · pick neutral · mirror
 #     R auto crop again · Y sync roll · O white border · T original scan · F full screen · J rotate left · K auto WB · L rotate right · U heal · I clean area · P sheet
+#     H clipping (Lightroom's J, but J turns the photo here, so it sits next door)
 #
 # The one-step actions (cyan_up, ...) still exist; they are just not on a key by default.
 DEFAULT_BINDINGS = {
@@ -120,7 +122,7 @@ DEFAULT_BINDINGS = {
     "A": "adjust_cyan", "S": "adjust_magenta", "D": "adjust_yellow",
     "Z": "zoom", "X": "crop", "C": "auto_crop", "V": "auto_straighten", "B": "before", "N": "pick_wb", "M": "mirror",
     "R": "auto_crop_refresh", "Y": "sync_roll", "O": "border", "T": "original", "F": "fullscreen", "J": "rotate_left", "K": "auto_wb", "L": "rotate_right",
-    "U": "heal", "I": "heal_area", "P": "contact_sheet",
+    "U": "heal", "I": "heal_area", "P": "contact_sheet", "H": "clipping",
     ",": "tilt_left", ".": "tilt_right", "0": "auto_wb", "Backspace": "reset", "F1": "keys",
 }
 
@@ -146,7 +148,7 @@ MODIFIERS = {Qt.Key_Shift, Qt.Key_Control, Qt.Key_Meta, Qt.Key_Alt, Qt.Key_AltGr
              Qt.Key_Tab, Qt.Key_Escape, Qt.Key_unknown}
 
 
-NEW_ACTIONS: set = {"auto_crop_refresh", "sync_roll", "border", "original"}   # actions added after v4 layouts were saved (see load)
+NEW_ACTIONS: set = {"auto_crop_refresh", "sync_roll", "border", "original", "clipping"}   # actions added after v4 layouts were saved (see load)
 SETTINGS_KEY = "key_bindings_v4"   # v4: the corrections on Q W E / A S D, held (older saved layouts are not reused)
 
 

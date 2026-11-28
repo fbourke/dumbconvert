@@ -596,5 +596,63 @@ class RefineTest(unittest.TestCase):
         self._check(True, self.SLIDERS)
 
 
+class ClippingTest(unittest.TestCase):
+    """The clipping overlay marks what the exported file loses: in its colour space, at its bit depth."""
+
+    CROP = (0.12, 0.12, 0.88, 0.88)       # the picture only: the light around the film converts to black
+
+    def view(self, opts, **settings):
+        st = engine.Settings(crop=self.CROP, **settings)
+        return engine.preview(test_file(dust=False), st, 600, gpu=True, export=opts, paint=True)
+
+    @staticmethod
+    def painted(v) -> float:
+        return float((v.painted != v.rgb).any(-1).mean())
+
+    def test_the_overlay_paints_only_what_clips(self):
+        rgb = np.array([[[255, 255, 255], [255, 120, 10], [0, 0, 0], [10, 0, 120], [120, 130, 140]]], np.uint8)
+        out = engine.clip_overlay(rgb)
+        self.assertEqual(tuple(out[0, 0]), engine.CLIP_HIGH, "white: solid red")
+        self.assertEqual(tuple(out[0, 2]), engine.CLIP_LOW, "black: solid blue")
+        np.testing.assert_array_equal(out[0, 1], (np.array([255, 120, 10]) + engine.CLIP_HIGH) // 2)
+        np.testing.assert_array_equal(out[0, 3], (np.array([10, 0, 120]) + engine.CLIP_LOW) // 2)
+        np.testing.assert_array_equal(out[0, 4], rgb[0, 4], "a pixel that does not clip stays as it is")
+
+    def test_found_on_a_picture_pushed_to_white_not_on_a_normal_one(self):
+        jpeg = engine.ExportOptions()
+        normal, pushed, darker = self.view(jpeg), self.view(jpeg, exposure=1.0), self.view(jpeg, exposure=-1.0)
+        white = lambda v: float(engine.clipped(v.rgb)[1].mean())        # all three channels at 255
+        self.assertEqual(white(normal), 0.0, "a normal picture has no blown highlights")
+        self.assertGreater(white(pushed), 0.1, "two stops brighter blows the highlights")
+        self.assertGreater((pushed.painted == engine.CLIP_HIGH).all(-1).mean(), 0.1, "not painted red")
+        self.assertFalse(engine.clipped(darker.rgb)[0].any(), "two stops darker, nothing reaches white")
+        # the picture itself is the viewer's render, unchanged
+        plain = engine.preview(test_file(dust=False), engine.Settings(crop=self.CROP), 600, gpu=True)
+        np.testing.assert_array_equal(normal.rgb, plain)
+
+    def test_measured_as_the_export_is_written(self):
+        st = engine.Settings(crop=self.CROP, exposure=1.0)
+        jpeg = self.view(engine.ExportOptions(fmt="jpg"), exposure=1.0)
+        tiff = self.view(engine.ExportOptions(fmt="tif"), exposure=1.0)
+        adobe = self.view(engine.ExportOptions(fmt="tif", color_space="Adobe RGB"), exposure=1.0)
+        # an sRGB JPEG is written with the very values the viewer shows
+        np.testing.assert_array_equal(jpeg.painted, engine.clip_overlay(jpeg.rgb))
+        # 16 bits keep the brightest tones a JPEG rounds to white, Adobe RGB colours sRGB cannot hold
+        self.assertLess(self.painted(tiff), self.painted(jpeg) / 2)
+        self.assertLess(self.painted(adobe), self.painted(tiff))
+        # and the TIFF itself clips about where the overlay says
+        f16 = engine._render16(test_file(dust=False), st, engine.ExportOptions(fmt="tif", size="long_edge", long_edge=600))
+        high, _, low, _ = engine.clipped(f16.astype(np.float32) / 65535, 16)
+        self.assertAlmostEqual(self.painted(tiff), float((high | low).mean()), delta=0.05)
+
+    def test_a_full_resolution_render_and_bw(self):
+        f = test_file(dust=False)
+        v = engine.preview_full(f, engine.Settings(exposure=1.0), engine.ExportOptions(), paint=True)
+        np.testing.assert_array_equal(v.rgb, engine.preview_full(f, engine.Settings(exposure=1.0)))
+        self.assertEqual(v.painted.shape, v.rgb.shape)
+        bw = self.view(engine.ExportOptions(), grayscale=True, exposure=1.0)
+        self.assertGreater(self.painted(bw), 0.05)
+
+
 if __name__ == "__main__":
     unittest.main()

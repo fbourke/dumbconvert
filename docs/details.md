@@ -50,6 +50,7 @@ The defaults:
 | Z / X / C / V | Zoom · Crop · Auto crop · Auto straighten |
 | B (hold) / N / M | Before · Pick a neutral spot (then click it) · Mirror |
 | J / K / L | Rotate left · Auto WB (also 0) · Rotate right |
+| H | Clipping on / off (Lightroom's J; J turns the photo here, so it sits next door) |
 | U / I | Heal dust (click specks, Alt+scroll for brush size) · Clean an area (draw around it) |
 | F / P | Full screen: only the photo (F or Esc to leave) · Contact sheet of the roll |
 | , / . | Straighten 0.1° (Shift: 1°) |
@@ -74,6 +75,29 @@ screen pixel) around the pointer; **pinch** or **Cmd + scroll** zooms smoothly; 
 the furthest out. Past the preview's resolution DumbConvert renders the full-resolution picture in the background
 ("Loading detail…", a few seconds for a 24 MP raw) and swaps it in; edits while zoomed update it. Healing works
 at any zoom (Alt + scroll sizes the brush). A new frame, a turn, a crop or straightening goes back to Fit.
+
+## Clipping
+
+**H** paints what clips on the photo, like Lightroom's J: **red** where the highlights reach white,
+**blue** where the shadows reach black. Solid where all three channels are at the end (nothing left
+there), half strength where one or two are (a saturated colour: it still shows, but flattens in that
+channel). It follows every edit, at fit and zoomed in.
+
+It is measured as your exports are written (the format and colour space of the last export), not on
+the 8-bit picture on screen:
+
+- **Bit depth.** A JPEG rounds the brightest tones to 255; a 16-bit TIFF keeps them. NegPy prints
+  highlights with a soft shoulder, so pushing exposure clips several times more of a JPEG than of a
+  TIFF of the same edit.
+- **Colour space.** Adobe RGB and Display P3 hold saturated colours sRGB cannot; those clip in an sRGB
+  export only.
+- **What it cannot see.** The live picture is the preview (1600 px; 800 px drafts while a slider moves
+  without a graphics card), so a speck of a few pixels that clips only at full resolution can be
+  missed; zoomed in, the full-resolution render is measured. The white border is not counted: it is
+  meant to be white.
+
+Turning it on renders the picture again (measured on the render itself, on the render's thread). It
+costs about 20 ms per render while on, and nothing while off.
 
 ## Exif tab
 
@@ -170,9 +194,9 @@ does not fit continues on a second sheet. The sheet is drawn by NegPy's contact-
 | Refine ▸ Finish: Glow | `glow_amount` (Lab stage): a soft glow around bright areas, like a minilab scan's soft focus |
 | Refine ▸ Sharpen | `sharpen` (Lab stage), NegPy's default 0.25 |
 | Refine ▸ Colour noise | `chroma_denoise` 0–3, default 1.0 (NegPy's 2.5 removes barely more speckle and costs some colour) |
-| Heal Dust (H) | `manual_heal_strokes`: each click is a search area; NegPy repairs only what stands out from the film around it. Clicks are mapped to the raw scan with NegPy's UV grid, so crop and rotation can change later. Scroll for brush size; every spot is one undo step |
-| Clean Area (A) | The shape you draw is filled with heal bands (`manual_heal_strokes`), so inside it NegPy repairs whatever stands out from the film around it and leaves clean film alone. Right-click a shape to remove it; each shape is one undo step. |
-| Pick Grey (W) | DumbConvert's own: sets C/M/Y so the clicked spot comes out grey |
+| Heal Dust (U) | `manual_heal_strokes`: each click is a search area; NegPy repairs only what stands out from the film around it. Clicks are mapped to the raw scan with NegPy's UV grid, so crop and rotation can change later. Scroll for brush size; every spot is one undo step |
+| Clean Area (I) | The shape you draw is filled with heal bands (`manual_heal_strokes`), so inside it NegPy repairs whatever stands out from the film around it and leaves clean film alone. Right-click a shape to remove it; each shape is one undo step. |
+| Pick Grey (N) | DumbConvert's own: sets C/M/Y so the clicked spot comes out grey |
 | (automatic) Film crosstalk | From the roll's film stock (`crosstalk_matrix`), the film's own dye matrix under either light |
 | Settings ▸ Scanning light | White (a broadband panel: camera white balance in the decode, dye separation 1.1) or RGB (separate LEDs: a linear decode, no extra separation) |
 | Settings ▸ Accent | The colour of what is chosen: purple, blue, gold or teal |

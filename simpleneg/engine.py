@@ -635,14 +635,16 @@ def gpu_active() -> bool:
 
 
 def _display_render(path: Path, cfg: WorkspaceConfig, long_edge: int, fast_decode: bool, keep_source: bool,
-                    keep_small: bool = False) -> np.ndarray:
-    """A viewer render: on the card when it works, else (and from then on) on the CPU."""
+                    keep_small: bool = False, working: bool = False) -> np.ndarray:
+    """A viewer render: on the card when it works, else (and from then on) on the CPU.
+    `working`: the float picture before the display transform (see _viewed)."""
     global _gpu_failed
     ip = _gpu_processor()
     if ip is not None:
         try:
             arr = ip.render_display_array(str(path), cfg, source_hash(path), long_edge, prefer_gpu=True,
-                                          fast_decode=fast_decode, keep_source=keep_source, keep_small=keep_small)
+                                          fast_decode=fast_decode, keep_source=keep_source, keep_small=keep_small,
+                                          working_float=working)
         except Exception:
             arr = None
         if arr is not None:
@@ -650,7 +652,8 @@ def _display_render(path: Path, cfg: WorkspaceConfig, long_edge: int, fast_decod
         _gpu_failed = True                       # the card could not do it: the CPU from now on
         print("DumbConvert: the graphics card failed a render; using the CPU from now on", file=sys.stderr)
     arr = _processor().render_display_array(str(path), cfg, source_hash(path), long_edge, prefer_gpu=False,
-                                            fast_decode=fast_decode, keep_source=keep_source, keep_small=keep_small)
+                                            fast_decode=fast_decode, keep_source=keep_source, keep_small=keep_small,
+                                            working_float=working)
     if arr is None:
         raise RuntimeError(f"NegPy could not render {path.name}")
     return arr
@@ -663,24 +666,29 @@ def prefetch_preview(path: Path, st: Settings, long_edge: int):
 
 
 def preview(path: Path, st: Settings, long_edge: int, uncropped: bool = False,
-            keep_source: bool = False, gpu: bool = False) -> np.ndarray:
+            keep_source: bool = False, gpu: bool = False, export: "ExportOptions | None" = None,
+            paint: bool = False) -> "np.ndarray | Viewed":
     """Render `path` to an sRGB uint8 array, long edge about `long_edge` px.
 
     `keep_source=True` keeps the decoded scan in this thread's memory, so the next render
     of the same file skips decoding (the live preview); others release it. `gpu`: the viewer's
     render, on the graphics card when there is one (see USE_GPU).
+    `export`: return a Viewed instead, the same picture measured as that export writes it
+    (`paint`: with its clipping painted on).
     """
     cfg = to_config(st, uncropped, path, long_edge)
+    measure = export is not None
     if gpu:
         # the viewer: its shrunk decode is kept (shared with prefetch_preview), the full one is not needed
-        return _display_render(path, cfg, long_edge, True, False, keep_small=True)
-    arr = _processor().render_display_array(
-        str(path), cfg, source_hash(path), long_edge,
-        prefer_gpu=False, fast_decode=True, keep_source=keep_source,
-    )
+        arr = _display_render(path, cfg, long_edge, True, False, keep_small=True, working=measure)
+    else:
+        arr = _processor().render_display_array(
+            str(path), cfg, source_hash(path), long_edge,
+            prefer_gpu=False, fast_decode=True, keep_source=keep_source, working_float=measure,
+        )
     if arr is None:
         raise RuntimeError(f"NegPy could not render {path.name}")
-    return arr
+    return _viewed(arr, long_edge, export, paint) if measure else arr
 
 
 
@@ -711,10 +719,88 @@ def thumbnail(path: Path, st: Settings, long_edge: int) -> np.ndarray:
     return arr
 
 
-def preview_full(path: Path, st: Settings) -> np.ndarray:
+def preview_full(path: Path, st: Settings, export: "ExportOptions | None" = None,
+                 paint: bool = False) -> "np.ndarray | Viewed":
     """The picture at full resolution (a full raw decode, no half-size shortcut): for zooming in.
-    Keeps the decode in this thread's memory for the next zoomed render; release_cache() frees it."""
-    return _display_render(path, to_config(st, path=path), 1_000_000, False, True)
+    Keeps the decode in this thread's memory for the next zoomed render; release_cache() frees it.
+    `export`, `paint`: as for preview."""
+    arr = _display_render(path, to_config(st, path=path), 1_000_000, False, True, working=export is not None)
+    return _viewed(arr, 1_000_000, export, paint) if export is not None else arr
+
+
+# ---------------------------------------------------------------------------
+# Clipping
+# ---------------------------------------------------------------------------
+# Measured as the export will write the picture: in its colour space and at its bits per channel.
+# The viewer shows 8-bit sRGB, but a 16-bit TIFF keeps highlights a JPEG rounds to white, and Adobe
+# RGB keeps colours sRGB cannot hold. A channel at the file's top value keeps no detail above it, one
+# at 0 none below. The white border is not measured: it is meant to be white.
+CLIP_HIGH = (255, 40, 40)      # highlights: red, like Lightroom
+CLIP_LOW = (40, 100, 255)      # shadows: blue
+
+
+@dataclass
+class Viewed:
+    """A viewer render and what was measured on it (preview / preview_full with `export`)."""
+    rgb: np.ndarray                      # the picture as shown: uint8 sRGB
+    painted: np.ndarray | None = None    # the same with its clipping painted on (clip_overlay), if asked for
+
+
+def clip_target(opts: "ExportOptions") -> tuple[str, int]:
+    """The colour space and bits per channel an export writes: where its clipping is measured."""
+    if opts.fmt in ("dng", "dng16"):
+        return "Adobe RGB", 16                    # write_dng: always Adobe RGB, from a 16-bit render
+    space = "P3 D65" if opts.fmt == "jxl" and opts.color_space == "Adobe RGB" else opts.color_space
+    return space, {"jpg": 8, "webp": 8, "avif": 8, "heic": 10}.get(opts.fmt, 16)
+
+
+def clipped(img: np.ndarray, bits: int = 8) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Where a finished picture (uint8, or float 0..1) clips once written with `bits` per channel:
+    (highlights in any channel, in all three, shadows in any channel, in all three), each HxW."""
+    scale = 255.0 if img.dtype == np.uint8 else 1.0
+    step = 0.5 / (2 ** bits - 1)                 # values this close to an end are rounded onto it
+    high, low = scale * (1.0 - step), scale * step
+    r, g, b = img[..., 0], img[..., 1], img[..., 2]
+    top, bottom = np.maximum(np.maximum(r, g), b), np.minimum(np.minimum(r, g), b)
+    return top >= high, bottom >= high, bottom < low, top < low
+
+
+def clip_overlay(rgb: np.ndarray, masks: tuple | None = None) -> np.ndarray:
+    """`rgb` (uint8) with its clipping painted on: red where highlights clip, blue where shadows do.
+    Solid where all three channels clip (white or black: nothing left), half strength where one or two
+    do (a saturated colour: it still shows, but flattens in that channel). `masks`: from clipped()."""
+    high, high_all, low, low_all = masks if masks is not None else clipped(rgb)
+    out = np.array(rgb, dtype=np.uint8, order="C")
+    at = np.flatnonzero(high | low)              # only the clipped pixels are touched
+    if at.size:
+        up = high.ravel()[at]
+        full = np.where(up, high_all.ravel()[at], low_all.ravel()[at])
+        paint = np.where(up[:, None], np.array(CLIP_HIGH, np.uint16), np.array(CLIP_LOW, np.uint16))
+        flat = out.reshape(-1, 3)
+        flat[at] = np.where(full[:, None], paint, (flat[at] + paint) >> 1)
+    return out
+
+
+def _viewed(work: np.ndarray, long_edge: int, export: "ExportOptions", paint: bool) -> Viewed:
+    """Finish a working-space render for the viewer exactly as NegPy does (display transform, last
+    downsample, 8 bits), and measure it in the export's colour space and bit depth."""
+    from negpy.infrastructure.display.color_mgmt import apply_display_transform
+    from negpy.infrastructure.display.color_spaces import WORKING_COLOR_SPACE
+    from negpy.kernel.image.logic import float_to_uint8
+    from negpy.services.rendering.image_processor import _downsample_to_long_edge
+
+    shown = _downsample_to_long_edge(apply_display_transform(work, WORKING_COLOR_SPACE), long_edge)
+    out = Viewed(float_to_uint8(shown))
+    if paint:
+        space, bits = clip_target(export)
+        if space == WORKING_COLOR_SPACE:          # NegPy's working space: written as it is
+            written = _downsample_to_long_edge(work, long_edge)
+        elif space == "sRGB":
+            written = shown
+        else:
+            written = _downsample_to_long_edge(apply_display_transform(work, WORKING_COLOR_SPACE, _icc(space)), long_edge)
+        out.painted = clip_overlay(out.rgb, clipped(written, bits))
+    return out
 
 
 _exposures: dict = {}

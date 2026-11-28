@@ -2082,10 +2082,13 @@ class ImageProcessor:
         split_axis: str = "x",
         keep_source: bool = False,
         keep_small: bool = False,
+        working_float: bool = False,
     ) -> Optional[np.ndarray]:
         """Render a file (with its edits) to a small sRGB uint8 RGB array for tiling.
         `keep_small` keeps the decode, shrunk to target_long_px, in a cache shared by every processor:
         the next render of that file at that size skips decoding (thumbnails redrawn after an edit).
+        `working_float` returns the float32 picture still in `working_color_space`, before the display
+        transform and the last downsample (DumbConvert measures clipping on it, then finishes it the same way).
 
         Mirrors the export render path but at small resolution and in display space,
         so a contact-sheet tile matches the on-canvas look. Returns None on failure.
@@ -2190,6 +2193,8 @@ class ImageProcessor:
 
             if isinstance(buffer, np.ndarray) and buffer.ndim == 3 and buffer.shape[2] == 4:
                 buffer = buffer[:, :, :3]
+            if working_float:
+                return np.asarray(buffer, dtype=np.float32)
             buffer = apply_display_transform(buffer, working_color_space)
             # Downsample after the display transform, where the sheet compositor resamples,
             # so the tile looks identical but smaller.

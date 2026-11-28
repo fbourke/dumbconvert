@@ -1534,7 +1534,7 @@ class Backdrop(QWidget):
         if ph is not None and ph.zoomed() and ph.isVisible():
             if not self.black:
                 p.fillRect(self.rect(), QColor(COLORS["bg"]))
-            pix = ph.hires or ph.source
+            pix = ph.painted(ph.hires or ph.source)
             r = ph.view_rect().translated(QPointF(ph.mapTo(self, QPoint(0, 0))))
             p.setRenderHint(QPainter.SmoothPixmapTransform)
             p.drawPixmap(r, pix, QRectF(pix.rect()))
@@ -2423,6 +2423,8 @@ class PreviewLabel(QLabel):
         self.zoom_100 = 0.0                  # the zoom at which one image pixel = one screen pixel (0 = unknown)
         self.hires: QPixmap | None = None
         self.fit_hires: QPixmap | None = None    # full view: the full-resolution render, drawn at fit size
+        self.clipping = False                     # paint what clips: highlights red, shadows blue
+        self._clipped: dict[int, QPixmap] = {}    # a picture's cacheKey -> the same with its clipping painted
         self.loading = False
         self.full_view = False                    # the window shows only the picture (F)
         self._spin = 0.0                          # the centre loader's turn, degrees
@@ -2468,6 +2470,18 @@ class PreviewLabel(QLabel):
             self._fade.start()
         self.refresh()
 
+    def painted(self, pix: QPixmap | None) -> QPixmap | None:
+        """`pix` as it is shown: with its clipping painted on while that is on (once it is ready)."""
+        if self.clipping and pix is not None:
+            return self._clipped.get(pix.cacheKey(), pix)
+        return pix
+
+    def set_clipped(self, pix: QPixmap, painted: QPixmap):
+        """`painted` is `pix` (the picture or its full-resolution render) with its clipping painted on."""
+        if self.clipping:
+            self._clipped[pix.cacheKey()] = painted
+            self.refresh()
+
     def _refit_crop(self):
         """Give the crop frame the held format again on this picture (same centre, same width
         where it fits): its 0..1 units changed shape with the picture."""
@@ -2488,6 +2502,8 @@ class PreviewLabel(QLabel):
 
     def refresh(self):
         """Repaint. Zoomed in, the window background draws the photo, so that repaints too."""
+        shown = {q.cacheKey() for q in (self.source, self.hires, self.fit_hires) if q is not None and self.clipping}
+        self._clipped = {k: v for k, v in self._clipped.items() if k in shown}   # only for what is on screen
         canvas = self.window().centralWidget() if hasattr(self.window(), "centralWidget") else None
         if isinstance(canvas, Backdrop) and (self.zoomed() or self._canvas_zoomed):
             self._canvas_zoomed = self.zoomed()
@@ -2638,10 +2654,10 @@ class PreviewLabel(QLabel):
             p.rotate(-self.angle)            # positive angle = counter-clockwise, like NegPy
             p.scale(zoom, zoom)
             p.translate(-r.center())
-            p.drawPixmap(r.toRect(), self.source)
+            p.drawPixmap(r.toRect(), self.painted(self.source))
             p.restore()
         else:
-            p.drawPixmap(r.toRect(), self.fit_hires or self.source)
+            p.drawPixmap(r.toRect(), self.painted(self.fit_hires or self.source))
         if self._old is not None and self._fade.state() == QVariantAnimation.Running and self.zoom <= 1.0:
             p.setOpacity(1.0 - float(self._fade.currentValue()))   # the last view, fading out over the new
             p.drawPixmap(self._old_rect.toRect(), self._old)
@@ -3436,6 +3452,7 @@ class MainWindow(QMainWindow):
             "sync_roll": (self.sync_roll, None),
             "border": (self.toggle_border, None),
             "original": (self.toggle_original, None),
+            "clipping": (self.toggle_clipping, None),
             "copy": (self.copy_settings, None),
             "paste": (self.paste_settings, None),
             "undo": (self.undo, None),
@@ -6394,6 +6411,29 @@ class MainWindow(QMainWindow):
         self.request_preview()
         self.statusBar().showMessage("Original scan: before conversion." if self._show_original else "", 0 if self._show_original else 1)
 
+    def _show_clipping(self, pix: QPixmap, viewed: "engine.Viewed | None") -> bool:
+        """A render is on screen: show its clipping while that is on. The render painted it on its own
+        thread, so picture and clipping arrive together. False: it was asked for before clipping was on."""
+        if not self.preview.clipping or viewed is None:   # (no Viewed: the Original scan, clipping means nothing there)
+            return True
+        if viewed.painted is None:
+            return False
+        self.preview.set_clipped(pix, to_pixmap(viewed.painted))
+        return True
+
+    def toggle_clipping(self):
+        """Show where the picture clips, like Lightroom: highlights red, shadows blue; again to hide."""
+        pv = self.preview
+        pv.clipping = not pv.clipping
+        pv.refresh()
+        if pv.clipping and self.current and not self._show_original:   # measured on the render: render again
+            self.request_preview()
+            if pv.hires is not None:
+                self._request_hires()
+        self.statusBar().showMessage("Clipping: red where highlights reach white, blue where shadows reach black "
+                                     "(solid: all three channels, faint: one or two)." if pv.clipping else "",
+                                     5000 if pv.clipping else 1)
+
     def toggle_border(self):
         """O: the white border on or off (the switch in Settings follows)."""
         on = not pref("border")
@@ -6431,10 +6471,14 @@ class MainWindow(QMainWindow):
         self.preview.loading = True
         self.preview.refresh()
         key, st = self._settings_key(p), p.settings.copy()
-        self.zoom_pool.start(Job(lambda: engine.preview_full(p.path, st), lambda r: self.signals.hires.emit(p, key, r)))
+        opts, paint = self.export_opts, self.preview.clipping
+        self.zoom_pool.start(Job(lambda: engine.preview_full(p.path, st, opts, paint),
+                                 lambda r: self.signals.hires.emit(p, key, r)))
 
     def on_hires(self, p: Photo, key, result):
         self._hires_busy = False
+        viewed = result if isinstance(result, engine.Viewed) else None
+        result = viewed.rgb if viewed else result
         pv = self.preview
         if p is not self.current or (pv.zoom <= 1.0 and not self._sharp_fit_wanted()):
             pv.loading = False
@@ -6447,6 +6491,8 @@ class MainWindow(QMainWindow):
             was_100 = abs(pv.zoom - pv.zoom_100) < 0.02 if pv.zoom_100 else False
             pv.hires, self._hires_key = to_pixmap(result), key
             pv.fit_hires = pv.hires if pv.zoom <= 1.0 else None
+            if not self._show_clipping(pv.hires, viewed):
+                self._request_hires()                     # clipping was turned on meanwhile
             self._update_zoom_100()
             if was_100:                                   # stay at an exact 100% now that it is known
                 pv.zoom_at(pv.zoom_100)
@@ -6966,7 +7012,9 @@ class MainWindow(QMainWindow):
         if self._show_original:
             fn = lambda: engine.original_preview(p.path, st, size)
         else:
-            fn = lambda: engine.preview(p.path, st, size, uncropped=uncropped, keep_source=True, gpu=True)
+            opts, paint = self.export_opts, self.preview.clipping    # measured as your exports are written
+            fn = lambda: engine.preview(p.path, st, size, uncropped=uncropped, keep_source=True, gpu=True,
+                                        export=opts, paint=paint)
         self._request_key[rid] = self._render_key(st, size, uncropped)
         self._request_angle[rid] = st.fine_rotation
         self._request_draft[rid] = draft
@@ -6975,6 +7023,8 @@ class MainWindow(QMainWindow):
 
     def on_preview(self, p: Photo, result, request_id: int):
         self.preview_busy = False
+        viewed = result if isinstance(result, engine.Viewed) else None
+        result = viewed.rgb if viewed else result
         geom = self._request_geom.pop(request_id, None)
         if p is self.current and not isinstance(result, str) and geom != (p.settings.rotation % 4, p.settings.mirror):
             # turned or flipped again while this rendered: the screen already shows the newer turn
@@ -6989,8 +7039,11 @@ class MainWindow(QMainWindow):
             else:
                 self.preview.setText("")
                 self._update_border()
-                self.preview.set_image(to_pixmap(result), draft=self._request_draft.get(request_id, False),
-                                       fade=self._fade_next)
+                pix = to_pixmap(result)
+                self.preview.set_image(pix, draft=self._request_draft.get(request_id, False), fade=self._fade_next)
+                if not self._show_clipping(pix, viewed):     # clipping was turned on meanwhile: once more, painted
+                    self.preview_pending = True
+                    self._pending_full = self._pending_full or not self._request_draft.get(request_id, False)
                 self._fade_next = False
                 self._shown_key = self._request_key.get(request_id)
                 # this render already contains its rotation; show only what changed since
@@ -7079,6 +7132,8 @@ class MainWindow(QMainWindow):
         from dataclasses import asdict
         set_pref("export", json.dumps({"opts": asdict(self.export_opts), "per_roll": self.export_extra["per_roll"],
                                        "reveal": self.export_extra["reveal"]}))
+        if self.preview.clipping:
+            self.request_preview()                # measured as exports are written: the format may have changed
         if not self.export_extra["dest"]:
             self.statusBar().showMessage("Choose a folder to export to.")
             return
