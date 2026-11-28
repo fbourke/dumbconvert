@@ -744,6 +744,9 @@ class Viewed:
     """A viewer render and what was measured on it (preview / preview_full with `export`)."""
     rgb: np.ndarray                      # the picture as shown: uint8 sRGB
     painted: np.ndarray | None = None    # the same with its clipping painted on (clip_overlay), if asked for
+    counts: np.ndarray | None = None     # (3, 256) histogram of R, G, B as the export writes them
+    high: tuple = (0.0, 0.0, 0.0)        # share of the picture at white, per channel R, G, B
+    low: tuple = (0.0, 0.0, 0.0)         # ...and at black
 
 
 def clip_target(opts: "ExportOptions") -> tuple[str, int]:
@@ -789,16 +792,24 @@ def _viewed(work: np.ndarray, long_edge: int, export: "ExportOptions", paint: bo
     from negpy.kernel.image.logic import float_to_uint8
     from negpy.services.rendering.image_processor import _downsample_to_long_edge
 
+    from negpy.features.exposure.analysis import output_histogram
+
     shown = _downsample_to_long_edge(apply_display_transform(work, WORKING_COLOR_SPACE), long_edge)
     out = Viewed(float_to_uint8(shown))
+    space, bits = clip_target(export)
+    if space == WORKING_COLOR_SPACE:              # NegPy's working space: written as it is
+        written = _downsample_to_long_edge(work, long_edge)
+    elif space == "sRGB":
+        written = shown
+    else:
+        written = _downsample_to_long_edge(apply_display_transform(work, WORKING_COLOR_SPACE, _icc(space)), long_edge)
+    out.counts = output_histogram(written)[:3]
+    # the shares at each end, on every third pixel each way: enough to tell, a few ms per render
+    grid, step = written[::3, ::3], 0.5 / (2 ** bits - 1)
+    n = max(grid.shape[0] * grid.shape[1], 1)
+    out.high = tuple(np.count_nonzero(grid[..., c] >= 1.0 - step) / n for c in range(3))
+    out.low = tuple(np.count_nonzero(grid[..., c] < step) / n for c in range(3))
     if paint:
-        space, bits = clip_target(export)
-        if space == WORKING_COLOR_SPACE:          # NegPy's working space: written as it is
-            written = _downsample_to_long_edge(work, long_edge)
-        elif space == "sRGB":
-            written = shown
-        else:
-            written = _downsample_to_long_edge(apply_display_transform(work, WORKING_COLOR_SPACE, _icc(space)), long_edge)
         out.painted = clip_overlay(out.rgb, clipped(written, bits))
     return out
 

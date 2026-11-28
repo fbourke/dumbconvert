@@ -1755,6 +1755,45 @@ class ClippingTest(AppTestCase):
         self.assertLess(self.red(pv.grab().toImage()), 0.001, "the red stayed")
 
 
+class HistogramTest(AppTestCase):
+    """The histogram above the faders follows every edit, and its corners show and toggle clipping."""
+
+    def exposure(self, win, v):
+        win.exposure_slider.set_value(v)
+        win.on_setting_changed()
+        idle(win)
+
+    def test_follows_the_edits(self):
+        win = self.open_frame(dust=False)
+        h = win.histogram
+        self.assertEqual(h.viewed.counts.shape, (3, 256))
+        self.assertEqual(int(h.viewed.counts[0].sum()), win.preview.source.width() * win.preview.source.height())
+        before = h.viewed.counts.copy()
+        win.nudge("density", 4)
+        idle(win)
+        self.assertFalse((h.viewed.counts == before).all(), "the histogram missed the edit")
+        win.toggle_original()
+        idle(win)
+        self.assertIsNone(h.viewed, "the negative itself is not the picture you export")
+
+    def test_corners_light_up_and_toggle_the_clipping(self):
+        win = self.open_frame(dust=False)
+        h, pv = win.histogram, win.preview
+        self.exposure(win, 1.0)                            # two stops brighter: the highlights clip
+        self.assertTrue(h.lit()[1], "the highlight corner stayed dark")
+        self.exposure(win, -1.0)                           # two stops darker: nothing reaches white
+        self.assertFalse(h.lit()[1], "the highlight corner is lit with nothing at white")
+        QTest.mouseClick(h, Qt.LeftButton, Qt.NoModifier, QPoint(h.width() // 2, h.height() // 2))
+        self.assertFalse(pv.clipping, "a click in the middle is not a corner")
+        QTest.mouseClick(h, Qt.LeftButton, Qt.NoModifier, QPoint(h.width() - 6, 6))
+        idle(win)
+        self.assertTrue(pv.clipping and h.clipping)
+        self.assertIsNot(pv.painted(pv.source), pv.source)
+        QTest.mouseClick(h, Qt.LeftButton, Qt.NoModifier, QPoint(6, 6))
+        idle(win)
+        self.assertFalse(pv.clipping or h.clipping)
+
+
 class LogTest(unittest.TestCase):
     def test_errors_go_to_a_log_without_console(self):
         # Windows runs the app with pythonw: no console, so errors go to a log file

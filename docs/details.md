@@ -99,6 +99,13 @@ the 8-bit picture on screen:
 Turning it on renders the picture again (measured on the render itself, on the render's thread). It
 costs about 20 ms per render while on, and nothing while off.
 
+The **histogram** above the faders shows R, G and B of the same measured picture, laid over each
+other (where they overlap they add up to grey and white), shadows on the left. It follows every
+render, drafts included. Its top corners light up when the shadows (blue, left) or the highlights
+(red, right) clip, on more than 0.01 % of the picture, so a few specks do not; a ring shows the
+clipping is on the photo, and a click on either corner turns it on or off. Hover for the shares
+per channel. It adds about 3 ms per render (8 ms when exporting in Display P3).
+
 ## Exif tab
 
 The **Exif** tab keeps the rolls, the photo and the filmstrip, and swaps the right column for the

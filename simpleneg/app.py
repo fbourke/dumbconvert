@@ -1388,6 +1388,93 @@ class FaderTrack(QWidget):
         self.fader.set_steps(self.fader.steps() + d)
 
 
+CLIP_SHOWN = 0.0001     # share of the picture at an end that lights its corner: a few specks do not
+HIST_COLORS = ((150, 45, 45), (45, 135, 55), (45, 70, 170))    # R, G, B: laid over each other they add up to grey
+
+
+class Histogram(QWidget):
+    """The finished picture's histogram, R, G and B over each other, measured as your exports are
+    written (engine.Viewed). Its top corners light up when the shadows (left, blue) or the highlights
+    (right, red) clip; a click on either shows the clipping on the photo, like Lightroom's."""
+
+    clip_clicked = Signal()
+    CORNER = 18                                 # the corners' clickable squares, px
+
+    def __init__(self):
+        super().__init__()
+        self.viewed: "engine.Viewed | None" = None
+        self.clipping = False                   # the photo shows the clipping: the corners are ringed
+        self.key = ""                           # the clipping key, for the tooltip
+        self.setFixedHeight(64)
+        self.setMouseTracking(True)
+
+    def set_viewed(self, viewed: "engine.Viewed | None"):
+        self.viewed = viewed
+        self.update()
+
+    def lit(self) -> tuple[bool, bool]:
+        """(shadows clip, highlights clip)."""
+        v = self.viewed
+        return (max(v.low) > CLIP_SHOWN, max(v.high) > CLIP_SHOWN) if v is not None else (False, False)
+
+    def _corner(self, pos: QPointF) -> bool:
+        return pos.y() < self.CORNER and (pos.x() < self.CORNER or pos.x() > self.width() - self.CORNER)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        box = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setPen(QPen(QColor(COLORS["edge_lo"]), 1))        # recessed, like the faders' grooves
+        p.setBrush(QColor(COLORS["field"]))
+        p.drawRoundedRect(box, 4, 4)
+        p.setPen(QPen(QColor(COLORS["line"]), 1))           # quarters: shadows, mids, highlights
+        for i in (1, 2, 3):
+            x = round(box.left() + box.width() * i / 4) + 0.5
+            p.drawLine(QPointF(x, box.top() + 4), QPointF(x, box.bottom() - 4))
+        v = self.viewed
+        if v is not None and v.counts is not None and v.counts.any():
+            area = box.adjusted(2, 6, -2, -2)
+            inner = np.sort(v.counts[:, 1:255], axis=None)
+            peak = float(inner[-8]) * 1.1 or float(v.counts.max())   # a spike or two (a flat sky) does not flatten the rest
+            xs = area.left() + (np.arange(256) + 0.5) / 256 * area.width()
+            p.setPen(Qt.NoPen)
+            p.setCompositionMode(QPainter.CompositionMode_Plus)     # where channels overlap they add up
+            for row, rgb in zip(v.counts, HIST_COLORS):
+                ys = area.bottom() - np.minimum(row / peak, 1.0) * area.height()
+                poly = QPolygonF([QPointF(area.left(), area.bottom())] + [QPointF(x, y) for x, y in zip(xs, ys)]
+                                 + [QPointF(area.right(), area.bottom())])
+                p.setBrush(QColor(*rgb))
+                p.drawPolygon(poly)
+            p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+        low, high = self.lit()
+        w = self.width()
+        for lit, colour, pts in ((low, engine.CLIP_LOW, ((4, 4), (13, 4), (4, 13))),
+                                 (high, engine.CLIP_HIGH, ((w - 4, 4), (w - 13, 4), (w - 4, 13)))):
+            if self.clipping:                                   # shown on the photo: a ring, as in Lightroom
+                x0 = min(x for x, _ in pts) - 2.5
+                p.setPen(QPen(QColor(COLORS["text"]), 1))
+                p.setBrush(Qt.NoBrush)
+                p.drawRoundedRect(QRectF(x0, 1.5, 14, 14), 3, 3)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(*colour) if lit else QColor(COLORS["faint"]))
+            p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in pts]))
+        p.end()
+
+    def mouseMoveEvent(self, e):
+        corner = self._corner(e.position())
+        self.setCursor(Qt.PointingHandCursor if corner else Qt.ArrowCursor)
+        v, key = self.viewed, f" ({self.key})" if self.key else ""
+        shares = (lambda t: " · ".join(f"{c} {100 * x:.2f}" for c, x in zip("RGB", t)))
+        if corner:
+            self.setToolTip(f"Show what clips on the photo{key}: red highlights, blue shadows")
+        elif v is not None:
+            self.setToolTip(f"As your exports are written. At black: {shares(v.low)} %; at white: {shares(v.high)} %")
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton and self._corner(e.position()):
+            self.clip_clicked.emit()
+
+
 class Stepper(QWidget):
     """One control as a vertical fader: ▲ (the + colour), the track, ▼ (the − colour), the value.
 
@@ -3507,6 +3594,7 @@ class MainWindow(QMainWindow):
         for widget, text, aid in self._key_tips:
             key = self.key_for(aid)
             widget.setToolTip(f"{text} ({key})" if key else text)
+        self.histogram.key = self.key_for("clipping")     # its tooltip changes with the picture: kept there
 
     def on_bindings_changed(self, bindings: dict):
         self.bindings = bindings
@@ -3953,6 +4041,9 @@ class MainWindow(QMainWindow):
 
         self.steppers: dict[str, Stepper] = {}
         p, lay = panel()                                  # all six faders, like a mixing desk
+        self.histogram = Histogram()                      # above them, what they do to the picture
+        self.histogram.clip_clicked.connect(self.toggle_clipping)
+        lay.addWidget(self.histogram)
         row = QHBoxLayout()
         row.setSpacing(0)
         for key, title, up, down in [("density", "D", "dens+", "dens-"), ("contrast", "Con", "con+", "con-"),
@@ -4884,6 +4975,7 @@ class MainWindow(QMainWindow):
         """Nothing loaded any more: back to the first screen."""
         self.grid.clear()
         self.preview.set_image(None)
+        self.histogram.set_viewed(None)
         self.preview.setText("")
         self.title.setText("")
         self.stack.setCurrentIndex(0)
@@ -6424,8 +6516,9 @@ class MainWindow(QMainWindow):
     def toggle_clipping(self):
         """Show where the picture clips, like Lightroom: highlights red, shadows blue; again to hide."""
         pv = self.preview
-        pv.clipping = not pv.clipping
+        pv.clipping = self.histogram.clipping = not pv.clipping
         pv.refresh()
+        self.histogram.update()
         if pv.clipping and self.current and not self._show_original:   # measured on the render: render again
             self.request_preview()
             if pv.hires is not None:
@@ -7035,12 +7128,14 @@ class MainWindow(QMainWindow):
         elif p is self.current and request_id == self.preview_request:
             if isinstance(result, str):
                 self.preview.set_image(None)
+                self.histogram.set_viewed(None)
                 self.preview.setText(f"Could not convert {p.path.name}\n\n{result}")
             else:
                 self.preview.setText("")
                 self._update_border()
                 pix = to_pixmap(result)
                 self.preview.set_image(pix, draft=self._request_draft.get(request_id, False), fade=self._fade_next)
+                self.histogram.set_viewed(viewed)          # (none for the Original scan)
                 if not self._show_clipping(pix, viewed):     # clipping was turned on meanwhile: once more, painted
                     self.preview_pending = True
                     self._pending_full = self._pending_full or not self._request_draft.get(request_id, False)

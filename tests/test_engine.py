@@ -645,6 +645,17 @@ class ClippingTest(unittest.TestCase):
         high, _, low, _ = engine.clipped(f16.astype(np.float32) / 65535, 16)
         self.assertAlmostEqual(self.painted(tiff), float((high | low).mean()), delta=0.05)
 
+    def test_histogram_and_shares_at_each_end(self):
+        jpeg, tiff = (self.view(opts, exposure=1.0) for opts in (engine.ExportOptions(), engine.ExportOptions(fmt="tif")))
+        for v in (jpeg, tiff):
+            self.assertEqual(v.counts.shape, (3, 256))
+            self.assertEqual(int(v.counts[1].sum()), v.rgb.shape[0] * v.rgb.shape[1])
+        # a JPEG's shares, counted on a grid, are those of every pixel shown
+        for c in range(3):
+            self.assertAlmostEqual(jpeg.high[c], float((jpeg.rgb[..., c] == 255).mean()), delta=0.01)
+            self.assertAlmostEqual(jpeg.low[c], float((jpeg.rgb[..., c] == 0).mean()), delta=0.01)
+        self.assertLess(max(tiff.high), max(jpeg.high) / 2, "16 bits keep what a JPEG rounds to white")
+
     def test_a_full_resolution_render_and_bw(self):
         f = test_file(dust=False)
         v = engine.preview_full(f, engine.Settings(exposure=1.0), engine.ExportOptions(), paint=True)
