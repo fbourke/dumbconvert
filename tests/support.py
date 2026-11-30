@@ -40,6 +40,8 @@ for _module in (app, keys, exif_panel):
 app.MainWindow._recovery_path = staticmethod(lambda: TMP / "recovery.json")
 
 qapp = QApplication.instance() or QApplication([])
+if os.environ.get("DUMBCONVERT_TEST_THEME") == "retro":     # the whole suite in Settings › Look › Theme › Retro
+    app.apply_theme("retro", restyle=False)
 qapp.setStyleSheet(app.make_style())
 
 

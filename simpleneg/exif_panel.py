@@ -16,9 +16,9 @@ import json
 import urllib.parse
 import urllib.request
 
-from PySide6.QtCore import (QDate, QEvent, QObject, QPoint, QPointF, QRunnable, QSettings, QStringListModel,
+from PySide6.QtCore import (QDate, QEvent, QObject, QPoint, QPointF, QRectF, QRunnable, QSettings, QStringListModel,
                             Qt, QThreadPool, QTimer, Signal)
-from PySide6.QtGui import QAction, QColor, QIcon, QMouseEvent, QPainter, QPen, QPixmap
+from PySide6.QtGui import QAction, QColor, QIcon, QMouseEvent, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (QComboBox, QCompleter, QDateEdit, QDialog, QDialogButtonBox, QGridLayout, QHBoxLayout,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QPushButton, QVBoxLayout,
                                QWidget)
@@ -41,6 +41,8 @@ PRESET_KINDS = {"camera_model": "cameras", "lens_model": "lenses"}
 PRESETS_KEY = "exif_presets_v2"     # {"cameras": ["Leica M6", ...], "lenses": [...]}
 
 MUTED, ACCENT = "#85858a", "#7350c8"
+TEXT = "#bdbdc1"
+RETRO = False                         # Settings › Look › Theme › Retro (set by the app): light fields, black marks
 
 
 def flash(widget: QWidget, ms: int = 900):
@@ -83,6 +85,21 @@ def draw_chevron(widget: QWidget, p: QPainter = None):
     """The one dropdown mark used everywhere (combos, date, camera / lens), at the field's right edge."""
     own = p is None
     p = p or QPainter(widget)
+    if RETRO:                             # a raised button inside the field with a solid black ▼
+        r = QRectF(widget.width() - 26, 4, 22, widget.height() - 8)
+        p.fillRect(r, QColor("#dcdcdc"))
+        p.fillRect(QRectF(r.left(), r.top(), r.width(), 2), QColor("#ffffff"))
+        p.fillRect(QRectF(r.left(), r.top(), 2, r.height()), QColor("#ffffff"))
+        p.fillRect(QRectF(r.left(), r.bottom() - 2, r.width(), 2), QColor("#404040"))
+        p.fillRect(QRectF(r.right() - 2, r.top(), 2, r.height()), QColor("#404040"))
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#000000"))
+        c = r.center()
+        p.drawPolygon(QPolygonF([QPointF(c.x() - 5, c.y() - 2.5), QPointF(c.x() + 5, c.y() - 2.5), QPointF(c.x(), c.y() + 3.5)]))
+        if own:
+            p.end()
+        return
     p.setRenderHint(QPainter.Antialiasing)
     p.setPen(QPen(QColor(MUTED), 1.3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
     x, y = widget.width() - 16, widget.height() / 2
@@ -269,7 +286,7 @@ class LocationField(QLineEdit):
         for title, sub, data in rows:
             item = QListWidgetItem()
             item.setData(Qt.UserRole, data)
-            label = QLabel(f"<span style='color:{'#bdbdc1' if data else MUTED}'>{title}</span>"
+            label = QLabel(f"<span style='color:{TEXT if data else MUTED}'>{title}</span>"
                            + (f"<br><span style='color:{MUTED}; font-size:11px'>{sub}</span>" if sub else ""))
             label.setContentsMargins(10, 5, 10, 5)
             label.setAttribute(Qt.WA_TransparentForMouseEvents)

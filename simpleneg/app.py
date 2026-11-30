@@ -32,7 +32,7 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import Property, QEasingCurve, QEvent, QVariantAnimation, QItemSelectionModel, QPropertyAnimation, QSettings, QObject, QPoint, QPointF, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer, QUrl, Signal
-from PySide6.QtGui import (QBrush, QColor, QCursor, QDesktopServices, QFont, QIcon, QImage, QKeySequence, QLinearGradient,
+from PySide6.QtGui import (QBrush, QColor, QCursor, QDesktopServices, QFont, QFontMetrics, QIcon, QImage, QKeySequence, QLinearGradient,
                            QRadialGradient,
                            QPainter, QPainterPath, QPen, QPolygonF,
                            QPixmap, QShortcut, QTransform)
@@ -162,10 +162,8 @@ class RollProgress(QWidget):
         lay.setContentsMargins(14, 0, 0, 0)      # in line with the status bar's messages
         lay.setSpacing(10)
         self.label = QLabel()
-        self.label.setStyleSheet(f"color: {COLORS['text']}; font-size: 11px;")
         lay.addWidget(self.label)
         self.bar = QWidget()
-        self.bar.setFixedSize(self.BAR_W, 12)
         self.bar.paintEvent = self._paint_bar
         lay.addWidget(self.bar)
         self._value = 0.0
@@ -173,7 +171,16 @@ class RollProgress(QWidget):
         self._anim = QVariantAnimation(self, duration=260, easingCurve=QEasingCurve.OutCubic)
         self._anim.valueChanged.connect(self._set_drawn)
         self._hide = QTimer(self, singleShot=True, interval=2500, timeout=self.hide)
+        self.retheme()
         self.hide()
+
+    def retheme(self):
+        self.bar.setFixedSize(*((180, 18) if retro() else (self.BAR_W, 12)))
+        self._label_colour(ACCENT2 if self.waiting else COLORS["text"])
+
+    def _label_colour(self, colour: str):
+        self.label.setStyleSheet(f"color: {colour}; font-size: {14 if retro() else 11}px;"
+                                 + (" font-weight: 700;" if retro() and self.waiting else ""))
 
     def value(self) -> float:
         return self._value
@@ -195,14 +202,14 @@ class RollProgress(QWidget):
         self._hide.stop()
         self.waiting = True
         self.label.setText(f"{name}: choose the film stock to analyse the roll")
-        self.label.setStyleSheet(f"color: {ACCENT2}; font-size: 11px;")
+        self._label_colour(ACCENT2)
         self.bar.hide()
         self._appear()
 
     def _working(self):
         if self.waiting:
             self.waiting = False
-            self.label.setStyleSheet(f"color: {COLORS['text']}; font-size: 11px;")
+            self._label_colour(COLORS["text"])
             self.bar.show()
 
     def show_progress(self, name: str, frac: float):
@@ -231,12 +238,22 @@ class RollProgress(QWidget):
             self._set_drawn(to)
             return
         self._anim.stop()
+        self._anim.setDuration(motion(260))
         self._anim.setStartValue(self._value)
         self._anim.setEndValue(to)
         self._anim.start()
 
     def _paint_bar(self, _event):
         p = QPainter(self.bar)
+        if retro():                                 # a sunken box filling with blocks, like the old progress bars
+            r = QRectF(self.bar.rect())
+            bevel(p, r, sunken=True, face=COLORS["field"])
+            inner = r.adjusted(3, 3, -3, -3)
+            n = int(inner.width() // 10)
+            for i in range(round(n * self._value)):
+                p.fillRect(QRectF(inner.left() + i * 10, inner.top(), 8, inner.height()), QColor(ACCENT))
+            p.end()
+            return
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(Qt.NoPen)
         y = (self.bar.height() - self.BAR_H) / 2
@@ -253,19 +270,29 @@ class AccentPicker(QWidget):
     """Settings › Accent: a round swatch per accent; the chosen one has a ring."""
     chosen = Signal(str)
     D, GAP = 20, 10
+    RETRO_W, RETRO_H = 70, 36                         # the retro look: a named button per accent
 
     def __init__(self, current: str, parent=None):
         super().__init__(parent)
         self.current = current if current in ACCENTS else "purple"
         self._hover: str | None = None
-        n = len(ACCENTS)
-        self.setFixedSize(n * self.D + (n - 1) * self.GAP + 8, self.D + 8)
+        self.retheme()
         self.setMouseTracking(True)
         self.setCursor(Qt.PointingHandCursor)
 
+    def retheme(self):
+        n = len(ACCENTS)
+        if retro():
+            self.setFixedSize(n * self.RETRO_W + (n - 1) * 6, self.RETRO_H)
+        else:
+            self.setFixedSize(n * self.D + (n - 1) * self.GAP + 8, self.D + 8)
+
     def _rects(self):
         for i, key in enumerate(ACCENTS):
-            yield key, QRectF(4 + i * (self.D + self.GAP), 4, self.D, self.D)
+            if retro():
+                yield key, QRectF(i * (self.RETRO_W + 6), 0, self.RETRO_W, self.RETRO_H)
+            else:
+                yield key, QRectF(4 + i * (self.D + self.GAP), 4, self.D, self.D)
 
     def _at(self, pos) -> str | None:
         return next((k for k, r in self._rects() if r.adjusted(-3, -3, 3, 3).contains(QPointF(pos))), None)
@@ -290,6 +317,22 @@ class AccentPicker(QWidget):
 
     def paintEvent(self, _e):
         p = QPainter(self)
+        if retro():                                 # colour buttons with their names; the chosen one pressed in
+            f = p.font()
+            f.setPixelSize(14)
+            f.setBold(True)
+            p.setFont(f)
+            for key, r in self._rects():
+                name, colour, _light, on = ACCENTS[key]
+                chosen = key == self.current
+                bevel(p, r, sunken=chosen, face=colour)
+                if chosen:
+                    p.setPen(QPen(QColor(COLORS["text"]), 2))
+                    p.drawRect(r.adjusted(3, 3, -3, -3))
+                p.setPen(QColor(on))
+                p.drawText(r, Qt.AlignCenter, name)
+            p.end()
+            return
         p.setRenderHint(QPainter.Antialiasing)
         for key, r in self._rects():
             p.setPen(Qt.NoPen)
@@ -308,10 +351,13 @@ class InfoDot(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedSize(18, 18)
         self.info_html = ""
         self.warn = False
         self._hover = False
+        self.retheme()
+
+    def retheme(self):
+        self.setFixedSize(*((24, 24) if retro() else (18, 18)))
 
     def set_info(self, html: str, warn: bool):
         self.info_html, self.warn = html, warn
@@ -332,7 +378,8 @@ class InfoDot(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         c = QColor(COLORS["warn"] if self.warn else COLORS["text"] if self._hover else COLORS["muted"])
-        p.setPen(QPen(c, 1.2))
+        p.scale(self.width() / 18, self.height() / 18)            # drawn in 18 x 18, larger in the retro look
+        p.setPen(QPen(c, 1.6 if retro() else 1.2))
         p.setBrush(Qt.NoBrush)
         p.drawEllipse(QRectF(2.5, 2.5, 13, 13))
         p.setPen(Qt.NoPen)
@@ -472,6 +519,70 @@ def panel() -> tuple[QFrame, QVBoxLayout]:
 
 FADE_MS = 200      # hover and selection changes glide instead of snapping
 
+# Settings › Look › Theme: "modern" (dark, quiet) or "retro" (light grey, bevelled, big type, like a 90s lab
+# scanner's screen). See apply_theme; the retro look's own drawing is in the `if retro():` branches.
+THEME = "modern"
+
+
+def retro() -> bool:
+    return THEME == "retro"
+
+
+def motion(ms: int) -> int:
+    """An animation's length: none in the retro look, which never moves for decoration."""
+    return 0 if retro() else ms
+
+
+def bevel(p: QPainter, r: QRectF, sunken: bool = False, face: str | None = None, width: float = 2.0):
+    """The retro look's 3D edge: light top and left, dark bottom and right (the other way round when sunken)."""
+    r = QRectF(r)
+    if face:
+        p.fillRect(r, QColor(face))
+    hi, lo = QColor(COLORS["edge_hi"]), QColor(COLORS["edge_lo"])
+    if sunken:
+        hi, lo = lo, hi
+    w = width
+    p.fillRect(QRectF(r.left(), r.top(), r.width(), w), hi)
+    p.fillRect(QRectF(r.left(), r.top(), w, r.height()), hi)
+    p.fillRect(QRectF(r.left(), r.bottom() - w, r.width(), w), lo)
+    p.fillRect(QRectF(r.right() - w, r.top(), w, r.height()), lo)
+
+
+def retro_font(px: int = 15, bold: bool = True) -> QFont:
+    f = QFont()
+    f.setPixelSize(px)
+    f.setBold(bold)
+    return f
+
+
+def paint_word(p: QPainter, r: QRectF, word: str, colour: str, draw=None, arg=None, px: int = 15):
+    """The retro look's button face: a line icon (drawn in 20 x 20) and a bold word, centred together.
+    The icon is left out when the word alone fills the button."""
+    p.setFont(retro_font(px))
+    tw = p.fontMetrics().horizontalAdvance(word) if word else 0
+    icon = 18.0 if draw else 0.0
+    if word and icon and r.width() < icon + 6 + tw + 12:
+        icon = 0.0
+    gap = 6.0 if icon and word else 0.0
+    x = r.left() + (r.width() - icon - gap - tw) / 2
+    if icon:
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(QPen(QColor(colour), 1.7, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(Qt.NoBrush)
+        p.translate(x, r.center().y() - icon / 2)
+        p.scale(icon / 20, icon / 20)
+        draw(p, arg)
+        p.restore()
+    if word:
+        p.setPen(QColor(colour))
+        p.drawText(QRectF(x + icon + gap, r.top(), tw + 2, r.height()), Qt.AlignVCenter | Qt.AlignLeft, word)
+
+
+def word_width(word: str, draw=None, px: int = 15, pad: int = 30) -> int:
+    """How wide a retro button with this word (and icon) wants to be."""
+    return QFontMetrics(retro_font(px)).horizontalAdvance(word) + (24 if draw else 0) + pad
+
 
 def mix(a: str, b: str, t: float) -> str:
     """The colour a fraction `t` of the way from `a` to `b` (hex strings)."""
@@ -499,6 +610,7 @@ class Fade(QVariantAnimation):
         if abs(target - self.t) < 1e-3 and self.state() != QVariantAnimation.Running:
             return
         self.stop()
+        self.setDuration(motion(FADE_MS))
         self.setStartValue(self.t)
         self.setEndValue(float(target))
         self.start()
@@ -526,7 +638,8 @@ class FadeButton(QPushButton):
 
     def _tint(self, t: float):
         name = self.objectName()
-        if t <= 0.001 or t >= 0.999 or self.isChecked() or self.property("on") or name in ("primary", "export"):
+        if (t <= 0.001 or t >= 0.999 or self.isChecked() or self.property("on") or name in ("primary", "export")
+                or retro()):                        # the retro look: black type whatever the mouse does
             if self.styleSheet():
                 self.setStyleSheet("")
             return
@@ -620,7 +733,7 @@ def button(text: str, slot=None, name: str = "") -> QPushButton:
 
 # Preferences: the few choices that outlive a session (the Settings tab). Stored by macOS in
 # ~/Library/Preferences, next to the key bindings and the camera / lens presets.
-PREF_DEFAULTS = {"gpu": True, "border": True, "border_px": 80, "sync": "", "auto_crop_new": False, "scan_warnings": True, "flat_field": "", "light": "white", "export": "", "sheet": "", "accent": "purple"}
+PREF_DEFAULTS = {"gpu": True, "border": True, "border_px": 80, "sync": "", "auto_crop_new": False, "scan_warnings": True, "flat_field": "", "light": "white", "export": "", "sheet": "", "accent": "purple", "theme": "modern"}
 
 
 def pref(key: str):
@@ -640,13 +753,16 @@ def set_pref(key: str, value):
 
 
 class GearButton(FadeButton):
-    """The Settings tab: a drawn gear instead of a word."""
+    """The Settings tab: a drawn gear instead of a word (the word itself in the retro look)."""
 
     def __init__(self):
         super().__init__("")
         self._t = 0.0
-        self.setFixedWidth(40)
+        self.retheme()
         self.setToolTip("Settings")
+
+    def retheme(self):
+        self.setFixedWidth(word_width("Settings", px=14, pad=20) if retro() else 40)   # the tabs: 14 px
 
     def _tint(self, t: float):
         self._t = t
@@ -656,6 +772,11 @@ class GearButton(FadeButton):
         import math
         super().paintEvent(e)                     # the tab's plate and underline, from the stylesheet
         p = QPainter(self)
+        if retro():
+            paint_word(p, QRectF(self.rect()), "Settings", COLORS["on_accent"] if self.isChecked() else COLORS["text"],
+                       px=14)
+            p.end()
+            return
         p.setRenderHint(QPainter.Antialiasing)
         color = COLORS["text"] if self.isChecked() else mix(COLORS["muted"], COLORS["text"], self._t)
         p.setPen(QPen(QColor(color), 1.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
@@ -678,7 +799,7 @@ class Chevron(QToolButton):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setCheckable(True)
-        self.setFixedSize(22, 22)
+        self.retheme()
         self.setCursor(Qt.PointingHandCursor)
         self._angle = 0.0
         self.on_light = False                     # sits on a white plate: drawn in black
@@ -686,6 +807,9 @@ class Chevron(QToolButton):
         self._anim = QPropertyAnimation(self, b"angle", self)
         self._anim.setDuration(160)
         self._anim.setEasingCurve(QEasingCurve.OutCubic)
+
+    def retheme(self):
+        self.setFixedSize(*((32, 32) if retro() else (22, 22)))
 
     def _get_angle(self) -> float:
         return self._angle
@@ -700,11 +824,22 @@ class Chevron(QToolButton):
         if self.isChecked() != self._shown:       # also when checked from code, without a signal
             self._shown = self.isChecked()
             self._anim.stop()
+            self._anim.setDuration(motion(160))
             self._anim.setStartValue(self._angle)
             self._anim.setEndValue(90.0 if self._shown else 0.0)
             self._anim.start()
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
+        if retro():                                 # a raised button with a solid arrow: ▶ closed, ▼ open
+            r = QRectF(self.rect())
+            bevel(p, r, sunken=self.isDown(), face=COLORS["button"])
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(COLORS["text"]))
+            p.translate(r.center())
+            p.rotate(90.0 if self.isChecked() else 0.0)
+            p.drawPolygon(QPolygonF([QPointF(-4, -6), QPointF(5, 0), QPointF(-4, 6)]))
+            p.end()
+            return
         color = (COLORS["on_select"] if self.on_light else
                  COLORS["text"] if self.underMouse() or self.isChecked() else COLORS["muted"])
         p.setPen(QPen(QColor(color), 1.3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
@@ -762,12 +897,33 @@ class IconButton(FadeButton):
         self.setToolTip(tip)
         self.rest_color: str | None = None        # set by a parent that changes colour (e.g. a white plate)
         self.scale = 0.9                          # the 20 x 20 drawing's size on the button
+        self.word = ""                            # the retro look names the button too (next to the icon)
+        self.word_px = 15
         if slot:
             self.clicked.connect(lambda _checked=False: slot())
+
+    def sizeHint(self):
+        if retro() and self.word:
+            return QSize(word_width(self.word, self._draw), 38)
+        return super().sizeHint()
 
     def paintEvent(self, e):
         super().paintEvent(e)                     # the tile's background, from the stylesheet
         p = QPainter(self)
+        if retro():
+            colour = (COLORS["faint"] if not self.isEnabled() else COLORS["on_accent"] if self.property("on")
+                      else self.rest_color or COLORS["text"])
+            if self.word:
+                paint_word(p, QRectF(self.rect()), self.word, colour, self._draw, self._arg, self.word_px)
+            else:                                 # an icon alone: a little larger and heavier than in the modern look
+                p.setRenderHint(QPainter.Antialiasing)
+                p.setPen(QPen(QColor(colour), 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                p.translate(self.width() / 2, self.height() / 2)
+                p.scale(self.scale * 1.15, self.scale * 1.15)
+                p.translate(-10, -10)
+                self._draw(p, self._arg)
+            p.end()
+            return
         p.setRenderHint(QPainter.Antialiasing)
         rest = self.rest_color or (COLORS["muted"] if self.objectName() in ("bar", "tool") else COLORS["soft_solid"])
         if self.property("on"):                   # a mode it started is on (Pick grey waiting for a click)
@@ -978,10 +1134,15 @@ class Toast(QLabel):
 
     def show_text(self, text: str):
         self.setText(text)
-        w = self.fontMetrics().horizontalAdvance(text) + 2 * self.PAD + self.ICON + 10
-        self.setFixedSize(w, self.H)
+        if retro():                                  # a yellow notice box in bold black type
+            w = QFontMetrics(retro_font(16)).horizontalAdvance(text) + 2 * self.PAD + 22 + 12
+            self.setFixedSize(w, 44)
+        else:
+            w = self.fontMetrics().horizontalAdvance(text) + 2 * self.PAD + self.ICON + 10
+            self.setFixedSize(w, self.H)
         self.move((self.parentWidget().width() - self.width()) // 2, 14)
         self._fade.stop()
+        self._fade.setDuration(motion(400))
         self._fx.setOpacity(1.0)
         self.show()
         self.raise_()
@@ -990,6 +1151,24 @@ class Toast(QLabel):
     def paintEvent(self, _e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
+        if retro():
+            r = QRectF(self.rect())
+            p.fillRect(r, QColor("#ffffc0"))
+            p.setPen(QPen(QColor("#000000"), 2))
+            p.setBrush(Qt.NoBrush)
+            p.drawRect(r.adjusted(1, 1, -1, -1))
+            x0, cy, s = self.PAD, r.height() / 2, 22.0
+            tri = QPolygonF([QPointF(x0 + s / 2, cy - s / 2), QPointF(x0 + s, cy + s / 2 - 2), QPointF(x0, cy + s / 2 - 2)])
+            p.setBrush(QColor("#f5c400"))
+            p.setPen(QPen(QColor("#000000"), 1.5))
+            p.drawPolygon(tri)
+            p.setFont(retro_font(15))
+            p.drawText(QRectF(x0, cy - s / 2 + 3, s, s), Qt.AlignCenter, "!")
+            p.setFont(retro_font(16))
+            p.drawText(QRectF(x0 + s + 12, 0, r.width() - x0 - s - 12, r.height()), Qt.AlignVCenter | Qt.AlignLeft,
+                       self.text())
+            p.end()
+            return
         box = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         edge = QColor(COLORS["warn"])
         edge.setAlpha(110)
@@ -1041,6 +1220,7 @@ class LineSlider(QWidget):
 
     changed = Signal(float)
     LABEL_W, VALUE_W = 92, 36
+    RETRO_LABEL_W, RETRO_VALUE_W = 98, 46                  # the retro look: bigger type, the value in a box
 
     def __init__(self, title: str, lo: float, hi: float, default: float = 0.0, step: float = 0.05,
                  unipolar: bool = False, minus: str = "", plus: str = ""):
@@ -1048,14 +1228,22 @@ class LineSlider(QWidget):
         self.title, self.lo, self.hi, self.default, self.step = title, lo, hi, default, step
         self.unipolar = unipolar
         self.origin = lo if unipolar else 0.0          # where the filled part starts
-        self.minus_color, self.plus_color = minus or COLORS["text"], plus or COLORS["text"]
+        self.minus_color, self.plus_color = minus, plus     # "" = the plain fill
         self.gradient: list | None = None              # a colour track, left to right (the colour mixer)
         self._value = default
         self._drag = False
         self._hover = False
-        self.setFixedHeight(30)
+        self.retheme()
         self.setMouseTracking(True)
         self.setCursor(Qt.PointingHandCursor)
+
+    def retheme(self):
+        self.setFixedHeight(38 if retro() else 30)
+
+    @classmethod
+    def widths(cls) -> tuple[int, int]:
+        """(name, value) columns."""
+        return (cls.RETRO_LABEL_W, cls.RETRO_VALUE_W) if retro() else (cls.LABEL_W, cls.VALUE_W)
 
     def enterEvent(self, e):
         self._hover = True
@@ -1086,7 +1274,8 @@ class LineSlider(QWidget):
             self.changed.emit(v)
 
     def _track(self) -> tuple[float, float]:
-        return self.LABEL_W + 6.0, self.width() - self.VALUE_W - 8.0
+        label_w, value_w = self.widths()
+        return label_w + 6.0, self.width() - value_w - (14.0 if retro() else 8.0)
 
     def _x(self, v: float) -> float:
         x0, x1 = self._track()
@@ -1097,20 +1286,21 @@ class LineSlider(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         h = self.height()
-        ty = h / 2 + 2                                  # the track sits a little low: the ticks go above it
-        f = p.font()
-        f.setPixelSize(12)
+        label_w, value_w = self.widths()
+        ty = h / 2 + (0 if retro() else 2)                # the track sits a little low: the ticks go above it
+        f = retro_font(14) if retro() else p.font()
+        f.setPixelSize(14 if retro() else 12)
         p.setFont(f)
         moved = abs(self._value - self.default) > 1e-6
         lit = self._drag or self._hover
         p.setPen(QColor(COLORS["text"] if moved or lit else COLORS["muted"]))
-        p.drawText(QRectF(0, 0, self.LABEL_W, h), Qt.AlignVCenter | Qt.AlignLeft, self.title)
+        p.drawText(QRectF(0, 0, label_w, h), Qt.AlignVCenter | Qt.AlignLeft, self.title)
         x0, x1 = self._track()
         xo, xv = self._x(self.origin), self._x(self._value)
         c = self.plus_color if self._value >= self.origin else self.minus_color
         paint_slider(p, x0, x1, ty, xo, xv, 8,
                      QColor(ACCENT if lit else COLORS["pointer_on"] if moved else COLORS["pointer"]),
-                     QColor(COLORS["fill"] if c == COLORS["text"] else c), gradient=self.gradient, lit=lit)
+                     QColor(c or COLORS["fill"]), gradient=self.gradient, lit=lit)
         # the value: "+ 20", "– 44", "0"
         if self.unipolar:
             n = round(100 * (self._value - self.lo) / (self.hi - self.lo))
@@ -1118,8 +1308,14 @@ class LineSlider(QWidget):
         else:
             n = round((self._value - self.origin) / self.step)
             text = f"+ {n}" if n > 0 else f"– {-n}" if n < 0 else "0"
+        box = QRectF(self.width() - value_w - 6, 0, value_w + 6, h)
+        if retro():                                       # the number in a sunken white box
+            box = QRectF(self.width() - value_w, (h - 28) / 2, value_w, 28)
+            bevel(p, box, sunken=True, face=COLORS["field"])
+            box = box.adjusted(0, 0, -6, 0)
+            p.setFont(retro_font(15, bold=moved))
         p.setPen(QColor(COLORS["text"] if moved else COLORS["muted"]))
-        p.drawText(QRectF(self.width() - self.VALUE_W - 6, 0, self.VALUE_W + 6, h), Qt.AlignVCenter | Qt.AlignRight, text)
+        p.drawText(box, Qt.AlignVCenter | Qt.AlignRight, text)
         p.end()
 
     def _value_at(self, x: float) -> float:
@@ -1162,6 +1358,14 @@ class ThumbDelegate(QStyledItemDelegate):
 
     GROW = 1.1
     DIM = 0.80            # the frames around the chosen one step back a little
+    # The retro look: under each picture a tab with its number and the D C M Y corrections in boxes,
+    # the colour ones on a strip of their colour, as a lab scanner's order screen shows them
+    RETRO_W, RETRO_H = THUMB_SIZE + 34, THUMB_H + 40
+    RETRO_STRIPS = ("#808080", "#00a0e0", "#e0007a", "#f0c800")      # density neutral grey, then C M Y
+
+    @classmethod
+    def cell(cls) -> QSize:
+        return QSize(cls.RETRO_W, cls.RETRO_H) if retro() else QSize(THUMB_SIZE + 22, THUMB_H + 18)
 
     def __init__(self, view: QListWidget):
         super().__init__(view)
@@ -1170,6 +1374,7 @@ class ThumbDelegate(QStyledItemDelegate):
         self._hot: dict[int, float] = {}          # row -> the same for "under the mouse"
         self._hover_row = -1
         self.edited = lambda row: False           # set by the window: was this frame adjusted?
+        self.readout = lambda row: None           # set by the window: the frame's corrections (retro look)
         self._timer = QTimer(self, interval=16)
         self._timer.timeout.connect(self._tick)
         view.setMouseTracking(True)
@@ -1197,7 +1402,7 @@ class ThumbDelegate(QStyledItemDelegate):
         return False
 
     def _tick(self):
-        step, moving = self._timer.interval() / FADE_MS, False
+        step, moving = (1.0 if retro() else self._timer.interval() / FADE_MS), False
         selected = {i.row() for i in self.view.selectedIndexes()}
         for row in range(self.view.count()):
             for state, target in ((self._sel, 1.0 if row in selected else 0.0),
@@ -1226,6 +1431,8 @@ class ThumbDelegate(QStyledItemDelegate):
             f.setPixelSize(10)
             p.setFont(f)
             p.drawText(r.adjusted(4, 0, -4, 0), Qt.AlignCenter | Qt.TextWrapAnywhere, text)
+        elif isinstance(icon, QIcon) and not icon.isNull() and retro():
+            self._paint_retro(p, r, icon, index.row(), sel > 0.5, hot > 0.5)
         elif isinstance(icon, QIcon) and not icon.isNull():
             pix = icon.pixmap(QSize(THUMB_SIZE, THUMB_H), QIcon.Normal, QIcon.Off)
             size = pix.deviceIndependentSize()
@@ -1253,8 +1460,42 @@ class ThumbDelegate(QStyledItemDelegate):
                 p.drawRect(QRectF(target.right() - 10, target.bottom() + 3, 10, 2))
         p.restore()
 
+    def _paint_retro(self, p: QPainter, r: QRectF, icon: QIcon, row: int, selected: bool, hot: bool):
+        """The picture, then a row of boxes: the frame number (filled with the accent when chosen),
+        then D C M Y in steps ("0" untouched), the colour ones over a strip of their colour."""
+        pix = icon.pixmap(QSize(THUMB_SIZE, THUMB_H), QIcon.Normal, QIcon.Off)
+        size = pix.deviceIndependentSize()
+        top = r.top() + 4
+        target = QRectF(r.center().x() - size.width() / 2, top + (THUMB_H - size.height()) / 2,
+                        size.width(), size.height())
+        p.drawPixmap(target, pix, QRectF(pix.rect()))
+        p.setRenderHint(QPainter.Antialiasing, False)
+        p.setBrush(Qt.NoBrush)
+        if selected:
+            p.setPen(QPen(QColor(ACCENT), 4, Qt.SolidLine, Qt.SquareCap, Qt.MiterJoin))
+            p.drawRect(target.adjusted(-2, -2, 2, 2))
+        elif hot:
+            p.setPen(QPen(QColor(COLORS["text"]), 1))
+            p.drawRect(target.adjusted(-1, -1, 0, 0))
+        y = top + THUMB_H + 4
+        x = r.left() + (r.width() - (36 + 4 * 28)) / 2
+        number = QRectF(x, y, 34, 26)
+        bevel(p, number, sunken=selected, face=ACCENT if selected else COLORS["button"])
+        p.setFont(retro_font(15))
+        p.setPen(QColor(COLORS["on_accent"] if selected else COLORS["text"]))
+        p.drawText(number, Qt.AlignCenter, str(row + 1))
+        c = self.readout(row) or {}
+        p.setFont(retro_font(13))
+        for i, key in enumerate(("density", "cyan", "magenta", "yellow")):
+            box = QRectF(x + 38 + i * 28, y, 26, 21)
+            bevel(p, box, sunken=True, face=COLORS["field"], width=1)
+            v = c.get(key, 0)
+            p.setPen(QColor(COLORS["text"] if v else COLORS["muted"]))
+            p.drawText(box, Qt.AlignCenter, f"{v:+d}" if v else "0")
+            p.fillRect(QRectF(box.left(), box.bottom() + 1, box.width(), 4), QColor(self.RETRO_STRIPS[i]))
+
     def sizeHint(self, option, index):
-        return QSize(THUMB_SIZE + 22, THUMB_H + 18)
+        return self.cell()
 
 
 # Fader colours: the top (+) and bottom (−) end of each control
@@ -1287,12 +1528,15 @@ class FaderTrack(QWidget):
         self.unipolar = unipolar       # zero at the bottom: for controls that only go up (Glow)
         self.active = False
         self._hover = self._drag = False
-        self.setFixedSize(42, 116)
+        self.retheme()
         self.setCursor(Qt.SizeVerCursor)
         self.setToolTip("Drag, scroll, or double-click to reset")
 
+    def retheme(self):
+        self.setFixedSize(*((50, 100) if retro() else (42, 116)))
+
     def _geometry(self):
-        pad = 8
+        pad = 12 if retro() else 8                # the retro cap is taller: it needs room at the ends
         h = self.height() - 2 * pad
         if self.unipolar:
             return pad, h, pad + h, h / self.SPAN               # zero sits at the bottom
@@ -1311,6 +1555,9 @@ class FaderTrack(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         shown = max(0 if self.unipolar else -self.SPAN, min(self.SPAN, steps))
         y = cy - shown * px
+        if retro():
+            self._paint_retro(p, pad, h, cy, px, round(self.width() / 2), round(y), steps, lit)
+            return
         # ticks every 5 steps on both sides, a longer one at zero
         for k in range(0 if self.unipolar else -self.SPAN, self.SPAN + 1, 5):
             ty = round(cy - k * px - 0.5) + 0.5
@@ -1353,6 +1600,34 @@ class FaderTrack(QWidget):
             d = -1 if steps > 0 else 1
             p.setPen(QPen(QColor(COLORS["text"]), 1.2, Qt.SolidLine, Qt.RoundCap))
             p.drawPolyline([QPointF(cx - 3.5, y + d * 8), QPointF(cx, y + d * 11.5), QPointF(cx + 3.5, y + d * 8)])
+        p.end()
+
+    def _paint_retro(self, p: QPainter, pad: float, h: float, cy: float, px: float, cx: int, y: int, steps: int,
+                   lit: bool):
+        """A sunken white slot, black ticks, a bar from zero in its direction's colour, and a big raised
+        cap that fills with the accent while touched."""
+        p.setRenderHint(QPainter.Antialiasing, False)
+        for k in range(0 if self.unipolar else -self.SPAN, self.SPAN + 1, 5):
+            ty = round(cy - k * px)
+            reach = 19 if k == 0 else 13
+            p.fillRect(QRectF(cx - reach, ty, reach - 7, 1 + (k == 0)), QColor(COLORS["tick"]))
+            p.fillRect(QRectF(cx + 7, ty, reach - 7, 1 + (k == 0)), QColor(COLORS["tick"]))
+        slot = QRectF(cx - 5, pad - 3, 10, h + 6)
+        bevel(p, slot, sunken=True, face=COLORS["field"])
+        if steps:
+            colour = QColor(self.top if steps > 0 else self.bottom).darker(115)
+            p.fillRect(QRectF(cx - 3, min(cy, y), 6, abs(y - cy)), colour)
+        cap = QRectF(cx - 17, y - 8, 34, 16)
+        bevel(p, cap, face=ACCENT if lit else COLORS["button"])
+        mark = QColor(COLORS["on_accent"] if lit else COLORS["text"])
+        if abs(steps) > self.SPAN:                  # goes further than the track shows: an arrow on the cap
+            d = -1 if steps > 0 else 1
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setPen(Qt.NoPen)
+            p.setBrush(mark)
+            p.drawPolygon(QPolygonF([QPointF(cx - 6, y - d * 3), QPointF(cx + 6, y - d * 3), QPointF(cx, y + d * 4)]))
+        else:
+            p.fillRect(QRectF(cap.left() + 5, y - 1, cap.width() - 10, 2), mark)
         p.end()
 
     def _steps_at(self, y: float) -> int:
@@ -1419,22 +1694,42 @@ class Stepper(QWidget):
         self.value_lbl.setObjectName("faderValue")
         self.value_lbl.setAlignment(Qt.AlignCenter)
         self.value_lbl.mouseDoubleClickEvent = lambda e: self._set(self.default, emit=True)
+        self.strip = self.STRIPS.get(plus_style)        # the retro look's strip under D (grey), C, M and Y
         for w in (self.title_lbl, self.plus, self.track, self.minus, self.value_lbl):
             lay.addWidget(w, 0, Qt.AlignHCenter)
         self._set(default)
+        self.retheme()
+
+    STRIPS = {"dens+": "#808080", "plusC": "#00a0e0", "plusM": "#e0007a", "plusY": "#f0c800"}   # as in the filmstrip
 
     def _arrow(self, text: str, color: str, direction: int) -> QToolButton:
         b = QToolButton()
         b.setText(text)
-        b.setFixedSize(30, 20)
-        b.setStyleSheet(f"QToolButton {{ color: {COLORS['faint']}; background: transparent; border: none; font-size: 8px; }}"
-                        f"QToolButton:hover {{ color: {color}; }}"          # its colour only when you reach for it
-                        f"QToolButton:pressed {{ color: {COLORS['text']}; }}")
+        b.colour = color
         b.setAutoRepeat(True)
         b.setAutoRepeatDelay(350)
         b.setAutoRepeatInterval(90)
         b.clicked.connect(lambda: self._set(self._value + direction * self.step, emit=True))
         return b
+
+    def retheme(self):
+        """The ▲ / ▼ buttons: quiet marks in the modern look, raised buttons with black arrows in the retro look."""
+        for b in (self.plus, self.minus):
+            if retro():
+                b.setFixedSize(44, 24)
+                b.setStyleSheet(f"QToolButton {{ color: {COLORS['text']}; background: {COLORS['button']}; font-size: 13px; "
+                                f"border: 2px solid; border-color: {COLORS['edge_hi']} {COLORS['edge_lo']} "
+                                f"{COLORS['edge_lo']} {COLORS['edge_hi']}; }}"
+                                f"QToolButton:pressed {{ background: {COLORS['button_down']}; border-color: "
+                                f"{COLORS['edge_lo']} {COLORS['edge_hi']} {COLORS['edge_hi']} {COLORS['edge_lo']}; }}")
+            else:
+                b.setFixedSize(30, 20)
+                b.setStyleSheet(f"QToolButton {{ color: {COLORS['faint']}; background: transparent; border: none; font-size: 8px; }}"
+                                f"QToolButton:hover {{ color: {b.colour}; }}"          # its colour only when you reach for it
+                                f"QToolButton:pressed {{ color: {COLORS['text']}; }}")
+        strip = self.strip or COLORS["panel"]           # no colour: an invisible strip, so the boxes line up
+        self.value_lbl.setStyleSheet(f"QLabel#faderValue {{ border-bottom: 6px solid {strip}; }}" if retro() else "")
+        self.set_active(self.track.active)
 
     def value(self) -> float:
         return self._value
@@ -1450,8 +1745,12 @@ class Stepper(QWidget):
             self._set(self.origin + n * self.step, emit=True)
 
     def set_active(self, on: bool):
-        """Highlighted while its key is held (keyboard adjusting)."""
-        self.title_lbl.setStyleSheet(f"color: {ACCENT};" if on else "")
+        """Highlighted while its key is held (keyboard adjusting): in the retro look its name is filled."""
+        if retro():
+            self.title_lbl.setStyleSheet(f"color: {COLORS['on_accent']}; background: {ACCENT}; padding: 0 6px;"
+                                         if on else "padding: 0 6px;")
+        else:
+            self.title_lbl.setStyleSheet(f"color: {ACCENT};" if on else "")
         self.track.active = on
         self.track.update()
 
@@ -1525,15 +1824,15 @@ class Backdrop(QWidget):
 
     def paintEvent(self, e):
         dpr = self.devicePixelRatioF()
-        if dpr != self._dpr:                          # first paint, or moved to another screen
-            self._brush, self._dpr = self._tile(dpr), dpr
+        if (dpr, COLORS["bg"]) != self._dpr:          # first paint, moved to another screen, or a new theme
+            self._brush, self._dpr = self._tile(dpr), (dpr, COLORS["bg"])
         p = QPainter(self)
         ph = self.photo
         if self.black:
             p.fillRect(self.rect(), QColor("#000000"))
         if ph is not None and ph.zoomed() and ph.isVisible():
             if not self.black:
-                p.fillRect(self.rect(), QColor(COLORS["bg"]))
+                p.fillRect(self.rect(), QColor(COLORS["surround"]))
             pix = ph.hires or ph.source
             r = ph.view_rect().translated(QPointF(ph.mapTo(self, QPoint(0, 0))))
             p.setRenderHint(QPainter.SmoothPixmapTransform)
@@ -1650,6 +1949,29 @@ def paint_slider(p: QPainter, x0: float, x1: float, ty: float, xo: float, xv: fl
     `ticks` marks the track in that many even steps (ticks + 1 lines, the ends on the track's ends);
     with `major`, every major-th tick is a little longer. With `gradient` (colours, left to right) the
     track itself shows what the slider does, as Lightroom's colour sliders do, and has no fill."""
+    if retro():                                    # a sunken slot, ticks under it, a raised cap to grab
+        slot = QRectF(x0 - 2, ty - 5, x1 - x0 + 4, 10)
+        bevel(p, slot, sunken=True, face=COLORS["field"])
+        inner = slot.adjusted(2, 2, -2, -2)
+        if gradient:
+            g = QLinearGradient(x0, 0, x1, 0)
+            for i, c in enumerate(gradient):
+                g.setColorAt(i / max(len(gradient) - 1, 1), QColor(c))
+            p.fillRect(inner, QBrush(g))
+        elif fill is not None and abs(xv - xo) > 0.5:
+            p.fillRect(QRectF(min(xo, xv), inner.top(), abs(xv - xo), inner.height()), fill)
+        p.setRenderHint(QPainter.Antialiasing, False)
+        p.setPen(QPen(QColor(COLORS["tick"]), 1))
+        for i in range(ticks + 1):
+            x = round(x0 + (x1 - x0) * i / ticks)
+            long_ = major and i % major == 0
+            p.drawLine(QPointF(x, ty + 7), QPointF(x, ty + (12 if long_ or not major else 9)))
+        cap = QRectF(round(xv) - 6, ty - 11, 12, 22)
+        bevel(p, cap, face=COLORS["accent"] if lit else COLORS["button"])
+        p.fillRect(QRectF(round(xv) - 1, cap.top() + 4, 2, cap.height() - 8),
+                   QColor(COLORS["on_accent"] if lit else COLORS["text"]))
+        p.setRenderHint(QPainter.Antialiasing, True)
+        return
     p.setPen(QPen(QColor(COLORS["tick"]), 1))
     for i in range(ticks + 1):
         x = round(x0 + (x1 - x0) * i / ticks - 0.5) + 0.5      # on whole pixels, never past the ends
@@ -1683,12 +2005,15 @@ class TickSlider(QSlider):
     def __init__(self):
         super().__init__(Qt.Horizontal)
         self._hover = False
-        self.setFixedHeight(20)
+        self.retheme()
         self.setMouseTracking(True)
         self.setCursor(Qt.PointingHandCursor)
 
+    def retheme(self):
+        self.setFixedHeight(32 if retro() else 20)
+
     def _span(self) -> tuple[float, float]:
-        return 6.0, self.width() - 6.0
+        return (8.0, self.width() - 8.0) if retro() else (6.0, self.width() - 6.0)
 
     def _x(self, v: int) -> float:
         x0, x1 = self._span()
@@ -1706,7 +2031,7 @@ class TickSlider(QSlider):
         lit = self._hover or self.isSliderDown()
         moved = self.value() != 0
         degrees = round((self.maximum() - self.minimum()) / 10)        # the slider counts tenths
-        paint_slider(p, x0, x1, self.height() / 2 + 3, self._x(0), self._x(self.value()), degrees,
+        paint_slider(p, x0, x1, self.height() / 2 + (-2 if retro() else 3), self._x(0), self._x(self.value()), degrees,
                      QColor(ACCENT if lit else COLORS["pointer_on"] if moved else COLORS["pointer"]),
                      QColor(COLORS["fill"]), major=5)
         p.end()
@@ -1752,9 +2077,12 @@ class SlideTabs(QWidget):
         self._glide = QVariantAnimation(self, duration=260)
         self._glide.setEasingCurve(QEasingCurve.OutCubic)
         self._glide.valueChanged.connect(self._moved)
-        self.setFixedHeight(28)
+        self.retheme()
         self.setMouseTracking(True)
         self.setCursor(Qt.PointingHandCursor)
+
+    def retheme(self):
+        self.setFixedHeight(38 if retro() else 28)
 
     def _moved(self, v):
         self._pos = float(v)
@@ -1771,7 +2099,7 @@ class SlideTabs(QWidget):
             return
         self.current = i
         self._glide.stop()
-        if animate and self.isVisible():
+        if animate and self.isVisible() and not retro():
             self._glide.setStartValue(self._pos)
             self._glide.setEndValue(float(i))
             self._glide.start()
@@ -1798,6 +2126,16 @@ class SlideTabs(QWidget):
 
     def paintEvent(self, e):
         p = QPainter(self)
+        if retro():                                 # a row of raised buttons; the chosen one pressed in, filled
+            cell = self.width() / len(self.labels)
+            for i, name in enumerate(self.labels):
+                r = QRectF(round(i * cell), 0, round((i + 1) * cell) - round(i * cell) - (2 if i < len(self.labels) - 1 else 0),
+                           self.height())
+                on = i == self.current
+                bevel(p, r, sunken=on, face=ACCENT if on else COLORS["button"])
+                paint_word(p, r, name, COLORS["on_accent"] if on else COLORS["text"])
+            p.end()
+            return
         p.setRenderHint(QPainter.Antialiasing)
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         p.setPen(QPen(QColor(COLORS["edge_lo"]), 1))                 # the recessed row
@@ -1893,7 +2231,8 @@ class BwJoke(QWidget):
         import random
         self._joke = random.choice([i for i in range(len(self.JOKES)) if i != self._joke])
         self._hop.stop()
-        self._hop.start()
+        if not retro():                                    # the retro look keeps still
+            self._hop.start()
 
     def paintEvent(self, e):
         import math
@@ -1911,10 +2250,10 @@ class BwJoke(QWidget):
             p.setBrush(QColor(g, g, g))
             p.drawEllipse(QPointF(x0 + i * gap, 36.0 - hop), 7.0, 7.0)
         f = p.font()
-        f.setPixelSize(12)
+        f.setPixelSize(15 if retro() else 12)
         p.setFont(f)
         p.setPen(QColor(COLORS["muted"]))
-        p.drawText(QRectF(8, 58, self.width() - 16, 50), Qt.AlignHCenter | Qt.AlignTop | Qt.TextWordWrap, self.joke())
+        p.drawText(QRectF(8, 58, self.width() - 16, 60), Qt.AlignHCenter | Qt.AlignTop | Qt.TextWordWrap, self.joke())
         p.end()
 
 
@@ -1938,13 +2277,27 @@ class ColorDot(QPushButton):
         super().__init__()
         self.colour, self.edited = QColor(colour), False
         self.setCheckable(True)
-        self.setFixedSize(26, 26)
+        self.retheme()
         self.setToolTip(name)
         self.setCursor(Qt.PointingHandCursor)
         self.setStyleSheet("QPushButton { background: transparent; border: none; }")
 
+    def retheme(self):
+        self.setFixedSize(*((36, 36) if retro() else (26, 26)))
+
     def paintEvent(self, e):
         p = QPainter(self)
+        if retro():                                  # a square swatch; the chosen one pressed in with a black frame
+            r = QRectF(self.rect()).adjusted(2, 2, -2, -6)
+            bevel(p, r, sunken=self.isChecked(), face=self.colour.name())
+            if self.isChecked():
+                p.setPen(QPen(QColor(COLORS["text"]), 2))
+                p.setBrush(Qt.NoBrush)
+                p.drawRect(r.adjusted(-1, -1, 1, 1))
+            if self.edited:                        # adjusted: a black bar below
+                p.fillRect(QRectF(r.left() + 6, self.height() - 4, r.width() - 12, 3), QColor(COLORS["text"]))
+            p.end()
+            return
         p.setRenderHint(QPainter.Antialiasing)
         c = QPointF(self.width() / 2, self.height() / 2)
         if self.isChecked():
@@ -1970,11 +2323,14 @@ class TrashButton(IconButton):
         super().__init__(_icon_trash, None, slot, tip)
         self.setObjectName("rollEdit")            # flat, no plate
         self.setMinimumHeight(0)
-        self.setFixedSize(22, 22)
+        self.retheme()
         self.scale = 0.78
 
+    def retheme(self):
+        self.setFixedSize(*((30, 30) if retro() else (22, 22)))
+
     def paintEvent(self, e):
-        if self._t > 0.01 and self.isEnabled():
+        if self._t > 0.01 and self.isEnabled() and not retro():
             p = QPainter(self)
             p.setRenderHint(QPainter.Antialiasing)
             glow = QRadialGradient(QPointF(self.width() / 2, self.height() / 2), self.width() / 2)
@@ -2073,7 +2429,7 @@ class RollCard(QFrame):
         self.pencil = IconButton(_icon_pencil, None, self.start_rename, "Rename the roll")
         self.pencil.setObjectName("rollEdit")
         self.pencil.setMinimumHeight(0)
-        self.pencil.setFixedSize(16, 16)
+        self.pencil.setFixedSize(*((22, 22) if retro() else (16, 16)))   # see retheme
         self.pencil.scale = 0.72                  # a small mark, not a button
         title_row = QHBoxLayout()
         title_row.setSpacing(5)
@@ -2153,6 +2509,22 @@ class RollCard(QFrame):
         self._hover.to(0.0)
 
     def _paint_state(self, _t: float = 0.0):
+        if retro():                                 # the roll on screen: its name plate pressed in and filled
+            need = getattr(self, "_needs_film", False)
+            on = COLORS["on_accent"]
+            fg, sub = (on, on) if self._selected else (COLORS["text"], ACCENT2 if need else COLORS["dim"])
+            edge = (f"border: 2px solid; border-color: {COLORS['edge_lo']} {COLORS['edge_hi']} {COLORS['edge_hi']} "
+                    f"{COLORS['edge_lo']}; background: {ACCENT};" if self._selected else "border: none;")
+            self.head.setStyleSheet(f"QFrame#rollHead {{ {edge} border-radius: 0; }} "
+                                    f"QLabel#rollTitle {{ color: {fg}; }} "
+                                    f"QLabel#rollSub {{ color: {sub}; font-weight: {700 if need else 400}; }}")
+            self.pencil.setFixedSize(22, 22)
+            for b in (self.pencil, self.trash):
+                b.rest_color = fg
+                b.update()
+            self.chevron.update()
+            return
+        self.pencil.setFixedSize(16, 16)
         o, h = self._open.t, self._hover.t
         bg = mix(mix(COLORS["panel"], COLORS["raise"], h), COLORS["button"], o)    # open: a lighter grey plate
         title = mix(ACCENT if self._selected else COLORS["text"], COLORS["text"], o)
@@ -2202,7 +2574,7 @@ class ChoiceCard(QFrame):
 
     def _tint(self, t: float):
         """Under the mouse: black turns to white and the text reverses; the neon underline stays."""
-        if t <= 0.001:
+        if t <= 0.001 or retro():                  # the retro look: a plain raised plate, the mouse changes nothing
             self.setStyleSheet("")
             return
         self.setStyleSheet(
@@ -2439,6 +2811,7 @@ class PreviewLabel(QLabel):
             return
         self._glide_from = QRectF(rect)
         self._glide.stop()
+        self._glide.setDuration(motion(240))
         self._glide.start()
 
     def _end_fade(self):
@@ -2465,6 +2838,7 @@ class PreviewLabel(QLabel):
             if self.image_rect() != self._old_rect:
                 self.glide_from(self._old_rect)
             self._fade.stop()
+            self._fade.setDuration(motion(200))
             self._fade.start()
         self.refresh()
 
@@ -2614,6 +2988,10 @@ class PreviewLabel(QLabel):
         return QRectF(x0, y0, iw, ih)
 
     def paintEvent(self, e):
+        if retro() and self.zoom <= 1.0 and not self.full_view:   # the photo sits in a sunken neutral grey
+            surround = QPainter(self)
+            bevel(surround, QRectF(self.rect()), sunken=True, face=COLORS["surround"])
+            surround.end()
         if not self.source:
             return super().paintEvent(e)
         p = QPainter(self)
@@ -2814,10 +3192,18 @@ class PreviewLabel(QLabel):
 
     def _paint_centre_loader(self, p: QPainter):
         """A dark pill in the middle of the picture: a turning arc in the accent colour and what loads."""
+        text = "Loading full resolution…"
+        if retro():                                 # a raised grey box with the words, nothing turning
+            p.setFont(retro_font(16))
+            w = p.fontMetrics().horizontalAdvance(text) + 40
+            box = QRectF((self.width() - w) / 2, (self.height() - 44) / 2, w, 44)
+            bevel(p, box, face=COLORS["button"])
+            p.setPen(QColor(COLORS["text"]))
+            p.drawText(box, Qt.AlignCenter, text)
+            return
         f = QFont()
         f.setPixelSize(12)
         p.setFont(f)
-        text = "Loading full resolution…"
         w = p.fontMetrics().horizontalAdvance(text) + 58
         box = QRectF((self.width() - w) / 2, (self.height() - 36) / 2, w, 36)
         p.save()
@@ -2838,6 +3224,16 @@ class PreviewLabel(QLabel):
         p.restore()
 
     def _badge(self, p: QPainter, text: str, where):
+        if retro():                                 # a raised grey box, bold black
+            p.setFont(retro_font(15))
+            w = p.fontMetrics().horizontalAdvance(text) + 24
+            x = 10 if where & Qt.AlignLeft else self.width() - w - 10
+            y = 10 if where & Qt.AlignTop else self.height() - 42
+            box = QRectF(x, y, w, 32)
+            bevel(p, box, face=COLORS["button"])
+            p.setPen(QColor(COLORS["text"]))
+            p.drawText(box, Qt.AlignCenter, text)
+            return
         f = QFont()
         f.setPixelSize(11)
         p.setFont(f)
@@ -2966,6 +3362,16 @@ class DropOverlay(QWidget):
                    "Drop as single frames", "Unrelated pictures.\nEach one is analysed on its own.")]
         for key, r, title, text in halves:
             on = key == self.side
+            if retro():                             # two big buttons; the side under the files pressed in, filled
+                if key == "roll":
+                    p.fillRect(self.rect(), QColor(COLORS["bg"]))
+                bevel(p, r, sunken=on, face=ACCENT if on else COLORS["button"], width=3)
+                p.setPen(QColor(COLORS["on_accent"] if on else COLORS["text"]))
+                p.setFont(retro_font(30))
+                p.drawText(r.adjusted(0, 0, 0, -64), Qt.AlignCenter, title)
+                p.setFont(retro_font(17, bold=False))
+                p.drawText(r.adjusted(0, 76, 0, 0), Qt.AlignCenter, text)
+                continue
             p.setPen(QPen(QColor(ACCENT if on else "#55575d"), 3 if on else 2, Qt.DashLine))
             glow = QColor(ACCENT)
             glow.setAlpha(40)
@@ -2991,7 +3397,7 @@ class ExportDialog(QDialog):
         extra["scope"] picks the choice shown first."""
         super().__init__(parent)
         self.setWindowTitle("Export")
-        self.setMinimumWidth(560)
+        self.setMinimumWidth(680 if retro() else 560)    # the retro look's type is bigger
         form = QFormLayout()
         form.setVerticalSpacing(10)
         form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)   # macOS keeps text fields narrow otherwise
@@ -3157,7 +3563,7 @@ class ContactSheetDialog(QDialog):
     def __init__(self, parent, roll: str, frames: int, opts: engine.SheetOptions, dest: str, reveal: bool):
         super().__init__(parent)
         self.setWindowTitle("Contact Sheet")
-        self.setMinimumWidth(560)
+        self.setMinimumWidth(680 if retro() else 560)    # the retro look's type is bigger
         form = QFormLayout()
         form.setVerticalSpacing(10)
         form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)   # macOS keeps text fields narrow otherwise
@@ -3380,6 +3786,7 @@ class MainWindow(QMainWindow):
         self.signals.note.connect(self.on_note)
 
         self._build_ui()
+        self.retheme()
         self.update_nav()
         self._build_keys()
 
@@ -3702,11 +4109,10 @@ class MainWindow(QMainWindow):
         self.grid.setFlow(QListWidget.LeftToRight)
         self.grid.setWrapping(False)                  # a single row that scrolls sideways
         self.grid.setMovement(QListWidget.Static)
-        self.grid.setIconSize(QSize(THUMB_SIZE, THUMB_H))
-        self.grid.setGridSize(QSize(THUMB_SIZE + 22, THUMB_H + 18))   # room for the selected frame to grow
-        self.grid.setFixedHeight(THUMB_H + 18 + 8 + 7 + 2)   # one row + padding + scrollbar, nothing more
+        self.grid.setIconSize(QSize(THUMB_SIZE, THUMB_H))   # its cell and height: retheme
         thumbs = ThumbDelegate(self.grid)
         thumbs.edited = self._frame_edited
+        thumbs.readout = lambda row: corrections(self.photos[row].settings) if 0 <= row < len(self.photos) else None
         self.grid.setItemDelegate(thumbs)
         self.grid.setContextMenuPolicy(Qt.CustomContextMenu)
         self.grid.customContextMenuRequested.connect(self._frame_menu)
@@ -3739,19 +4145,18 @@ class MainWindow(QMainWindow):
         hdr.setObjectName("header")
         self.add_btn = IconButton(_icon_plus, None, self._add_menu, "Add a roll (a folder) or single frames")
         self.add_btn.setMinimumHeight(0)
-        self.add_btn.setFixedSize(26, 24)
+        self.add_btn.word = "Add"
         self.save_btn = SaveButton(self.save_session)
-        self.save_btn.setMinimumHeight(0)
-        self.save_btn.setFixedSize(38, 28)            # in the tab bar, after the Settings gear
+        self.save_btn.setMinimumHeight(0)             # in the tab bar, after the Settings gear
+        self.save_btn.word = "Save"
         hdr_row = QHBoxLayout()
         hdr_row.addWidget(hdr)
         hdr_row.addStretch(1)
         hdr_row.addWidget(self.add_btn)
         left_lay.addLayout(hdr_row)
         left_lay.addWidget(cards_scroll, 1)
-        self.left = QWidget()
+        self.left = QWidget()                         # its width: retheme
         self.left.setLayout(left_lay)
-        self.left.setFixedWidth(280)
 
         # ---- Center: title, preview, Edit Crop
         self.title = QLabel("")
@@ -3793,8 +4198,7 @@ class MainWindow(QMainWindow):
         # Sync and its options are one split button: an outline holds both, the ▾ opens the choices
         self.sync_gear = IconButton(_icon_more, None, self._sync_choices, "Sync options: choose what Sync Roll sends")
         self.sync_gear.setObjectName("syncMore")
-        self.sync_gear.setMinimumHeight(0)
-        self.sync_gear.setFixedWidth(18)
+        self.sync_gear.setMinimumHeight(0)            # its width: retheme
         self.sync_gear.scale = 0.75
         self.sync_btn.setObjectName("syncMain")
         sync_split = QFrame()
@@ -3816,11 +4220,9 @@ class MainWindow(QMainWindow):
         self._tip(self.original_btn, "The scan before conversion: the negative as your camera took it", "original")
         reset_btn = button("Reset", self.reset_current, "tool")
         self._tip(reset_btn, "Back to the automatic conversion", "reset")
-        for b, draw in ((copy_btn, _icon_copy), (self.paste_btn, _icon_paste), (self.sync_btn, _icon_sync),
-                        (self.heal_btn, _icon_heal), (self.area_btn, _icon_area), (self.original_btn, _icon_negative),
-                        (reset_btn, _icon_reset)):
-            b.setIcon(line_icon(draw))
-            b.setIconSize(QSize(14, 14))
+        self._bar_icons = ((copy_btn, _icon_copy), (self.paste_btn, _icon_paste), (self.sync_btn, _icon_sync),
+                           (self.heal_btn, _icon_heal), (self.area_btn, _icon_area), (self.original_btn, _icon_negative),
+                           (reset_btn, _icon_reset))     # drawn in retheme, in the look's colour
         self._bar_btns = (copy_btn, self.paste_btn, self.sync_btn, self.sync_gear, self.heal_btn, self.area_btn,
                           self.original_btn, reset_btn)
         tb.addWidget(tool_plate([[copy_btn, self.paste_btn, sync_split],
@@ -3839,10 +4241,10 @@ class MainWindow(QMainWindow):
             b.setToolTip(tip)
             self.ratio_btns[name] = b
         self.ratio_btns["Free"].setChecked(True)
-        turn = IconButton(_icon_orientation, None, self.crop_turn, "Turn: portrait ↔ landscape")
+        turn = self._turn_btn = IconButton(_icon_orientation, None, self.crop_turn, "Turn: portrait ↔ landscape")
         turn.setObjectName("tool")
-        turn.setMinimumHeight(0)
-        turn.setFixedSize(30, 26)
+        turn.setMinimumHeight(0)                      # its size: retheme
+        turn.word = "Turn"
         reset = button("Reset", self.crop_restore, "tool")
         reset.setToolTip("Back to the frame's own crop: auto crop when new frames get it, else none")
         apply_ = button("Apply", self.toggle_crop, "tool")
@@ -3872,12 +4274,14 @@ class MainWindow(QMainWindow):
         lay.setSpacing(12)
         row = QHBoxLayout()
         row.setSpacing(6)                                 # three joined tiles
-        for draw, arg, slot, tip in [(_icon_rotate, False, lambda: self.rotate(+1), "Rotate left"),
-                                     (_icon_mirror, None, self.mirror, "Flip left to right"),
-                                     (_icon_rotate, True, lambda: self.rotate(-1), "Rotate right")]:
+        self._tiles: list[IconButton] = []                # their height: retheme
+        for draw, arg, slot, tip, word in [(_icon_rotate, False, lambda: self.rotate(+1), "Rotate left", "Left"),
+                                           (_icon_mirror, None, self.mirror, "Flip left to right", "Mirror"),
+                                           (_icon_rotate, True, lambda: self.rotate(-1), "Rotate right", "Right")]:
             tile = IconButton(draw, arg, slot, tip)
             tile.setMinimumHeight(0)
-            tile.setFixedHeight(26)
+            tile.word = word
+            self._tiles.append(tile)
             row.addWidget(tile, 1)
         lay.addLayout(row)
         crop_label = QLabel("Crop")
@@ -3887,6 +4291,7 @@ class MainWindow(QMainWindow):
         self._tip(self.autocrop_cb, "Find the picture edges and crop the film border away", "auto_crop")
         self.autocrop_cb.toggled.connect(self.on_autocrop)
         self.autocrop_refresh = IconButton(_icon_autocrop, None, self.refresh_auto_crop)
+        self.autocrop_refresh.word = "Re-crop"
         self._tip(self.autocrop_refresh, "Find the picture edges again (after turning or straightening)",
                   "auto_crop_refresh")
         self.autocrop_refresh.setEnabled(False)
@@ -3908,20 +4313,14 @@ class MainWindow(QMainWindow):
         self.straighten.released.connect(self._straighten_released)
         self.auto_straighten_btn = button("Auto", self.auto_straighten, "toggle")
         self._tip(self.auto_straighten_btn, "Measures the film frame's edges and levels the picture", "auto_straighten")
-        self.autocrop_cb.ensurePolished()
-        self.straighten.value_input.ensurePolished()
-        angle_input = self.straighten.value_input
-        angle_width = max(self.autocrop_cb.sizeHint().width(),
-                          angle_input.fontMetrics().horizontalAdvance("-15.0°") + 32)
-        self.straighten.value_input.setFixedSize(angle_width, self.autocrop_cb.sizeHint().height())
-        side = self.autocrop_cb.sizeHint().height()
         self.autocrop_refresh.setMinimumHeight(0)
-        self.autocrop_refresh.setFixedSize(side, side)
         self.straighten.top.setSpacing(6)
         top = self.straighten.top
         top.insertWidget(top.indexOf(self.straighten.value_input), self.auto_straighten_btn)
-        # The two rows line up, Auto under Auto. Each button sits in a holder of that width: the stylesheet
-        # puts its own minimum back on a button whenever its state is restyled, a holder keeps its size.
+        # The two rows line up, Auto under Auto. Each button sits in a holder of one width (_size_crop_rows):
+        # the stylesheet puts its own minimum back on a button whenever its state is restyled, a holder
+        # keeps its size.
+        self._holders = []
         for b, row_lay in ((self.autocrop_cb, crop_row), (self.crop_btn, crop_row), (self.auto_straighten_btn, top)):
             holder = QWidget()
             hold = QHBoxLayout(holder)
@@ -3930,7 +4329,7 @@ class MainWindow(QMainWindow):
             hold.addWidget(b)
             b.setMinimumWidth(0)
             b.setMaximumWidth(16777215)
-            holder.setFixedWidth(angle_width)
+            self._holders.append(holder)
         lay.addWidget(self.straighten)
         right.addWidget(p)
 
@@ -3947,9 +4346,8 @@ class MainWindow(QMainWindow):
         for key in ("contrast", "saturation"):
             self.steppers[key].plus.setToolTip(f"More {key}")
             self.steppers[key].minus.setToolTip(f"Less {key}")
-        line = QFrame()
+        line = self._fader_line = QFrame()            # its colour: retheme
         line.setFrameShape(QFrame.VLine)
-        line.setStyleSheet(f"color: {COLORS['line']};")
         row.addWidget(line)
         for key, title, plus, minus, other in [("cyan", "C", "plusC", "minusR", "red"),
                                                ("magenta", "M", "plusM", "minusG", "green"),
@@ -3969,9 +4367,10 @@ class MainWindow(QMainWindow):
         reset_wb = IconButton(_icon_reset, None, self.reset_wb)
         reset_wb.setToolTip("Reset WB: back to the automatic colour")
         row.setSpacing(6)
-        for b in (self.autowb_btn, self.pick_btn, reset_wb):      # quiet tiles, like rotate and flip
-            b.setMinimumHeight(0)
-            b.setFixedHeight(26)
+        for b, word in ((self.autowb_btn, "Auto WB"), (self.pick_btn, "Pick grey"), (reset_wb, "Reset WB")):
+            b.setMinimumHeight(0)                     # quiet tiles, like rotate and flip
+            b.word = word
+            self._tiles.append(b)
             row.addWidget(b, 1)
         lay.addLayout(row)
         right.addWidget(p)
@@ -3982,13 +4381,11 @@ class MainWindow(QMainWindow):
 
         right.addStretch(1)
 
-        right_w = QWidget()
+        right_w = self._right_inner = QWidget()       # the column's widths: retheme
         right_w.setLayout(right)
-        scroll = QScrollArea()          # the column scrolls if the window is short
-        right_w.setFixedWidth(360 - 10)                # the scrollbar's room is kept: nothing reflows when it appears
+        scroll = self._right_scroll = QScrollArea()   # the column scrolls if the window is short
         scroll.setWidget(right_w)
         scroll.setWidgetResizable(True)
-        scroll.setFixedWidth(360)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.NoFrame)
 
@@ -3997,7 +4394,6 @@ class MainWindow(QMainWindow):
         self.exif_panel.edited.connect(self.on_exif_edited)
         self.exif_panel.apply_fields.connect(self.on_exif_apply)
         exif_scroll = QScrollArea()
-        self.exif_panel.setFixedWidth(360 - 10)
         exif_scroll.setWidget(self.exif_panel)
         exif_scroll.setWidgetResizable(True)
         exif_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -4005,7 +4401,6 @@ class MainWindow(QMainWindow):
         self.right_stack = QStackedWidget()
         self.right_stack.addWidget(scroll)
         self.right_stack.addWidget(exif_scroll)
-        self.right_stack.setFixedWidth(360)
         self.right_stack.setVisible(False)            # appears with the first pictures
         self._exif_clipboard: dict | None = None
 
@@ -4051,18 +4446,15 @@ class MainWindow(QMainWindow):
             plate_lay.addWidget(b)
             self.tab_buttons.append(b)
         self.tab_buttons[0].setChecked(True)
-        sep = QFrame()                                # the save icon: part of the bar, after a hairline
+        sep = self._tab_sep = QFrame()                # the save icon: part of the bar, after a hairline
         sep.setFixedSize(1, 16)
-        sep.setStyleSheet(f"background: {COLORS['edge_lo']};")
         plate_lay.addSpacing(2)
         plate_lay.addWidget(sep, 0, Qt.AlignVCenter)
         plate_lay.addSpacing(2)
         self.save_btn.setParent(plate)
-        self.save_btn.setObjectName("tab")
-        self.save_btn.rest_color = COLORS["text"]    # brighter than the tab names: it is an action
+        self.save_btn.setObjectName("tab")            # brighter than the tab names: it is an action (retheme)
         plate_lay.addWidget(self.save_btn)
-        plate.setFixedWidth(280)                      # as wide as the rolls column under it
-        tabs.addWidget(plate, 0, Qt.AlignVCenter)
+        tabs.addWidget(plate, 0, Qt.AlignVCenter)     # as wide as the rolls column under it (retheme)
         tabs.addSpacing(22)                           # the gaps of the columns below: the name sits over the photo
         tabs.addWidget(self.title_box, 1)
         tabs.addSpacing(22)
@@ -4070,24 +4462,19 @@ class MainWindow(QMainWindow):
         self.export_btn = button("Export", self.open_export)
         self.export_btn.setObjectName("export")
         self.export_btn.setProperty("joined", "left")
-        self.export_btn.setFixedHeight(36)
         self.export_btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.export_more = IconButton(_icon_chevron_down, None, self._export_menu, "More: contact sheet")
         self.export_more.setObjectName("export")
         self.export_more.setProperty("joined", "right")
-        self.export_more.rest_color = COLORS["text"]
         self.export_more.setMinimumHeight(0)
-        self.export_more.setFixedSize(36, 36)
         self.export_wrap = QWidget()                  # one control, as wide as the right column below it
-        wrap = QHBoxLayout(self.export_wrap)
-        wrap.setContentsMargins(11, 0, 21, 0)         # the edges of the panels below, not the column's scroll margins
+        wrap = QHBoxLayout(self.export_wrap)          # its margins: the edges of the panels below (retheme)
         wrap.setSpacing(1)
         wrap.addWidget(self.export_btn)
         wrap.addWidget(self.export_more)
         keep = self.export_wrap.sizePolicy()
         keep.setRetainSizeWhenHidden(True)            # hidden, it still holds its space: the tab row never jumps
         self.export_wrap.setSizePolicy(keep)
-        self.export_wrap.setFixedWidth(360)            # the right column's width
         self.export_wrap.setVisible(False)            # appears with the first pictures
         tabs.addWidget(self.export_wrap)
         self.backdrop = outer = Backdrop()
@@ -4213,6 +4600,7 @@ class MainWindow(QMainWindow):
             text = QVBoxLayout()
             text.setSpacing(2)
             n = QLabel(name)
+            n.setObjectName("settingName")        # bold in the retro look
             a = QLabel(about)
             a.setObjectName("rollSub")
             a.setWordWrap(True)
@@ -4250,8 +4638,7 @@ class MainWindow(QMainWindow):
         self.flat_clear.setVisible(False)
         self._flat_about = "Evens out the light and removes dark corners on every scan."
         self.flat_label = row(lay, "Flat field", self._flat_about, flat_btn, self.flat_clear)
-        self.light_tabs = SlideTabs(["White", "RGB"])
-        self.light_tabs.setFixedWidth(150)
+        self.light_tabs = SlideTabs(["White", "RGB"])   # its width: retheme
         self.light_tabs.select(1 if pref("light") == "rgb" else 0, animate=False)
         self.light_tabs.chosen.connect(lambda i: self.set_light("rgb" if i else "white"))
         row(lay, "Scanning light", "White: a broadband light panel. RGB: separate red, green and blue LEDs. "
@@ -4259,14 +4646,15 @@ class MainWindow(QMainWindow):
 
         # Look
         lay = section("Look")
+        self.theme_tabs = SlideTabs(list(THEMES.values()))   # its width: retheme
+        self.theme_tabs.select(list(THEMES).index(THEME), animate=False)
+        self.theme_tabs.chosen.connect(lambda i: self.set_theme(list(THEMES)[i]))
+        row(lay, "Theme", "Modern: dark and quiet. Retro: light grey with big, plain buttons and numbers, "
+            "like a 90s lab scanner's screen.", self.theme_tabs)
         self.accent_picker = AccentPicker(pref("accent"))
         def set_accent(key: str):
             set_pref("accent", key)
-            apply_accent(key)
-            for g in self.groups:
-                if g.card:
-                    g.card._paint_state()
-            self._refresh_stock_needed()
+            apply_accent(key)                         # the roll cards and the film field follow (retheme)
         self.accent_picker.chosen.connect(set_accent)
         row(lay, "Accent", "The colour that marks what is chosen: selection, the main buttons, progress.",
             self.accent_picker)
@@ -4291,7 +4679,6 @@ class MainWindow(QMainWindow):
         self.border_width.setRange(1, 2000)
         self.border_width.setSuffix(" px")
         self.border_width.setValue(pref("border_px"))
-        self.border_width.setFixedWidth(84)
         self.border_width.setToolTip("Width of the border on an exported file, in its pixels")
 
         def border_px(v: int):
@@ -4329,9 +4716,8 @@ class MainWindow(QMainWindow):
         lay.addWidget(about)
         col.addStretch(1)
 
-        inner = QWidget()
+        inner = self._settings_inner = QWidget()      # its width: retheme
         inner.setLayout(col)
-        inner.setFixedWidth(620)
         holder = QWidget()
         hl = QHBoxLayout(holder)
         hl.setContentsMargins(18, 18, 18, 18)
@@ -4474,10 +4860,9 @@ class MainWindow(QMainWindow):
         row.addStretch(1)
         self.mixer_picker = IconButton(_icon_dropper, None, lambda: self.toggle_pick("mixer"),
                                        "Click a colour in the photo to choose it in the mixer")
-        self.mixer_picker.setMinimumHeight(0)
-        self.mixer_picker.setFixedSize(22, 18)
+        self.mixer_picker.setMinimumHeight(0)         # its size and plate: retheme
         self.mixer_picker.scale = 0.7
-        self.mixer_picker.setStyleSheet("QPushButton { background: transparent; border: none; }")
+        self.mixer_picker.word = "Pick"
         row.addWidget(self.mixer_picker)
         mix.addLayout(row)
         mix.addSpacing(2)
@@ -4521,10 +4906,9 @@ class MainWindow(QMainWindow):
         row.addStretch(1)
         self.temp_picker = IconButton(_icon_dropper, None, lambda: self.toggle_pick("temp"),
                                       "Click something in the photo that should be grey or white")
-        self.temp_picker.setMinimumHeight(0)
-        self.temp_picker.setFixedSize(22, 18)
+        self.temp_picker.setMinimumHeight(0)          # its size and plate: retheme
         self.temp_picker.scale = 0.7
-        self.temp_picker.setStyleSheet("QPushButton { background: transparent; border: none; }")
+        self.temp_picker.word = "Pick"
         row.addWidget(self.temp_picker)
         wbl.addLayout(row)
         wbl.addSpacing(2)
@@ -4543,9 +4927,7 @@ class MainWindow(QMainWindow):
         finish.addSpacing(6)
         look = QHBoxLayout()                       # the print look: a paper or a minilab scanner's rendering
         look.setContentsMargins(0, 0, 0, 0)
-        look_name = QLabel("Print look")
-        look_name.setStyleSheet(f"color: {COLORS['muted']}; font-size: 12px;")   # like a slider's name
-        look_name.setFixedWidth(LineSlider.LABEL_W)
+        look_name = self._look_name = QLabel("Print look")    # like a slider's name (retheme)
         look.addWidget(look_name)
         self.paper_box = exif_panel.ChevronCombo()
         self.paper_box.setToolTip("Lab print (the default) gives the colours the film takes on photo paper, "
@@ -4563,7 +4945,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.more_body)
 
         self._fold_anim = QPropertyAnimation(self.more_body, b"maximumHeight", self)
-        self._fold_anim.setDuration(220)
+        self._fold_anim.setDuration(motion(220))
         self._fold_anim.setEasingCurve(QEasingCurve.OutCubic)
 
         def fold_done():
@@ -4578,7 +4960,7 @@ class MainWindow(QMainWindow):
             self.more_chevron.setChecked(open_)
             self.more_chevron.update()
             self._fold_anim.stop()
-            self._fold_anim.setDuration(220)
+            self._fold_anim.setDuration(motion(220))
             if open_:
                 self.more_body.setMaximumHeight(0)
                 self.more_body.setVisible(True)
@@ -4588,13 +4970,99 @@ class MainWindow(QMainWindow):
         self.more_btn.toggled.connect(fold)
         return p
 
+    def set_theme(self, key: str):
+        """Settings › Look › Theme: applies at once and is remembered."""
+        if key != THEME:
+            set_pref("theme", key)
+            apply_theme(key)
+            self.theme_tabs.select(list(THEMES).index(key), animate=False)   # also when set from code
+
+    # The columns' widths in each look: (rolls column, right column, the right column's room for its scrollbar).
+    # The retro look's bigger type needs wider columns; the photo gives up the room.
+    COLUMNS = {"modern": (280, 360, 10), "retro": (330, 380, 16)}
+
+    def scroll_room(self) -> int:
+        return self.COLUMNS[THEME][2]
+
+    def retheme(self):
+        """At the start, and after a change of theme or accent (restyle_all): the sizes and colours
+        the stylesheet cannot reach."""
+        left, right, room = self.COLUMNS[THEME]
+        self.left.setFixedWidth(left)
+        self.tab_plate.setFixedWidth(left)
+        for w in (self.right_stack, self._right_scroll, self.export_wrap):
+            w.setFixedWidth(right)
+        self._right_inner.setFixedWidth(right - room)     # the scrollbar's room is kept: nothing reflows
+        self.exif_panel.setFixedWidth(right - room)
+        self.export_wrap.layout().setContentsMargins(11, 0, room + 11, 0)   # the edges of the panels below
+        # the right column's sections: tighter in the retro look, so Refine stays in view on a laptop screen
+        self._right_inner.layout().setSpacing(8 if retro() else 14)
+        for f in self.right_stack.findChildren(QFrame, "panel"):
+            f.layout().setContentsMargins(*((14, 10, 14, 10) if retro() else (18, 16, 18, 16)))
+            f.layout().setSpacing(8 if retro() else 12)
+        cell = ThumbDelegate.cell()
+        self.grid.setGridSize(cell)                       # room for the selected frame to grow
+        self.grid.setFixedHeight(cell.height() + (8 + 4 + 14 + 2 if retro() else 8 + 7 + 2))   # one row, padding, scrollbar
+        for p in self.photos:
+            self.paint_thumb(p)
+        for b, draw in self._bar_icons:                   # the retro look: words alone, so the bar stays short
+            b.setIcon(QIcon() if retro() else line_icon(draw))
+            b.setIconSize(QSize(14, 14))
+        # buttons named in words in the retro look, small marks in the modern look
+        self.export_btn.setFixedHeight(46 if retro() else 36)
+        self.export_more.setFixedSize(*((46, 46) if retro() else (36, 36)))
+        self.export_more.rest_color = COLORS["on_accent"] if retro() else COLORS["text"]
+        self.save_btn.rest_color = COLORS["text"]
+        self.save_btn.setFixedSize(*((word_width("Save", px=14, pad=20), 34) if retro() else (38, 28)))
+        self.save_btn.word_px = 14
+        self.add_btn.setFixedSize(*((word_width("Add", _icon_plus), 34) if retro() else (26, 24)))
+        self.sync_gear.setFixedWidth(30 if retro() else 18)
+        self._turn_btn.setFixedSize(*((word_width("Turn", _icon_orientation), 38) if retro() else (30, 26)))
+        for b in self._tiles:
+            b.setFixedHeight(36 if retro() else 26)
+        for b in (self.mixer_picker, self.temp_picker):
+            b.setFixedSize(*((word_width("Pick", _icon_dropper) - 8, 32) if retro() else (22, 18)))
+            b.setStyleSheet("" if retro() else "QPushButton { background: transparent; border: none; }")
+        self._size_crop_rows()
+        self._tab_sep.setStyleSheet(f"background: {COLORS['edge_lo']};")
+        self._fader_line.setStyleSheet(f"color: {COLORS['line']};")
+        self._look_name.setStyleSheet(f"color: {COLORS['text']}; font-size: 14px; font-weight: 700;" if retro() else
+                                      f"color: {COLORS['muted']}; font-size: 12px;")
+        self._look_name.setFixedWidth(LineSlider.widths()[0])
+        self.light_tabs.setFixedWidth(190 if retro() else 150)
+        self.theme_tabs.setFixedWidth(190 if retro() else 180)
+        self.border_width.setFixedWidth(110 if retro() else 84)
+        self._settings_inner.setFixedWidth(760 if retro() else 620)
+        for g in self.groups:
+            if g.card:
+                g.card._paint_state()
+        self._refresh_stock_needed()
+        self.update_nav()
+        self._fit_left_column()
+
+    def _size_crop_rows(self):
+        """Crop and Straighten line up, Auto under Auto: one width for the buttons and the angle field."""
+        self.autocrop_cb.ensurePolished()
+        self.straighten.value_input.ensurePolished()
+        angle_input = self.straighten.value_input
+        angle_width = max(self.autocrop_cb.sizeHint().width(),
+                          angle_input.fontMetrics().horizontalAdvance("-15.0°") + 32)
+        side = self.autocrop_cb.sizeHint().height()
+        self.straighten.value_input.setFixedSize(angle_width, side)
+        self.autocrop_refresh.setFixedSize(*((word_width("Re-crop"), side) if retro() else (side, side)))
+        for holder in self._holders:
+            holder.setFixedWidth(angle_width)
+
     # Window width (px) under which the rolls column hides. It must stay above the window's
     # minimum width *with* the column, or the window could never get narrow enough to hide it.
+    # The retro look's wider columns and buttons need more.
     LEFT_HIDE_BELOW = 1200
+    RETRO_LEFT_HIDE_BELOW = 1360
 
     def _fit_left_column(self):
         """The rolls column only shows when there's room; ↑ / ↓ still switch rolls without it."""
-        self.left.setVisible(bool(self.groups) and self.width() >= self.LEFT_HIDE_BELOW and not self._fullscreen)
+        below = self.RETRO_LEFT_HIDE_BELOW if retro() else self.LEFT_HIDE_BELOW
+        self.left.setVisible(bool(self.groups) and self.width() >= below and not self._fullscreen)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -5247,7 +5715,7 @@ class MainWindow(QMainWindow):
         need = bool(g and g.kind == "roll" and not g.film_chosen)
         box = self.stock_box
         box.setProperty("needed", need)
-        box.setStyleSheet(f"QComboBox {{ border: 1px solid {ACCENT}; }} "
+        box.setStyleSheet(f"QComboBox {{ border: {2 if retro() else 1}px solid {ACCENT}; }} "
                           f"QLineEdit {{ placeholder-text-color: {ACCENT2}; }}" if need else "")
         self._show_roll_progress()
 
@@ -5415,7 +5883,7 @@ class MainWindow(QMainWindow):
         # twice the pixels of its size on screen: sharp on a Retina display, and when it grows
         pix = to_pixmap(p.thumb).scaled(THUMB_SIZE * 2, THUMB_H * 2, Qt.KeepAspectRatio, Qt.SmoothTransformation)
         pix.setDevicePixelRatio(2)
-        if p in self.photos:                              # the frame number in a small corner tag
+        if p in self.photos and not retro():                # the frame number in a small corner tag (retro: under it)
             painter = QPainter(pix)
             painter.setRenderHint(QPainter.Antialiasing)
             f = QFont()
@@ -5620,7 +6088,7 @@ class MainWindow(QMainWindow):
         if abs(after - before) < 2:
             return
         self._fold_anim.stop()
-        self._fold_anim.setDuration(260)
+        self._fold_anim.setDuration(motion(260))
         self._fold_anim.setStartValue(before)
         self._fold_anim.setEndValue(after)
         body.setMaximumHeight(before)
@@ -7333,7 +7801,30 @@ COLORS = {
     "on_select_muted": "#55575d",
     "raise": "#1d1e21",       # a quiet lift
     "on_accent": "#ffffff",
+    "surround": "#0f1012",    # around a zoomed photo: the window
 }
+MODERN_COLORS = dict(COLORS)
+
+# Settings › Look › Theme › Retro: a 90s lab scanner's screen. Light grey plates with raised and sunken 3D edges,
+# black type, white boxes for values, no see-through text. The photo sits in a neutral grey ("surround",
+# R = G = B at L* 43): between an 18 % grey card and the modern look's near black, so the light plates
+# around it neither tint the picture nor make it look heavier than it is.
+RETRO_COLORS = MODERN_COLORS | {
+    "bg": "#b4b4b4", "dots": "#b4b4b4", "grid_fine": "#b4b4b4", "grid": "#b4b4b4",   # a plain chassis
+    "panel": "#c8c8c8", "panel_top": "#c8c8c8",
+    "field": "#ffffff",
+    "button": "#dcdcdc", "button_top": "#dcdcdc", "button_hover": "#e4e4e4", "button_hover_top": "#e4e4e4",
+    "button_down": "#b4b4b4",
+    "edge_hi": "#ffffff", "edge_lo": "#404040",
+    "track": "#ffffff", "tick": "#000000", "fill": "#000000",
+    "pointer": "#dcdcdc", "pointer_on": "#dcdcdc", "knob": "#dcdcdc", "knob_edge": "#000000",
+    "text": "#000000", "soft_solid": "#000000", "muted": "#303030", "faint": "#858585",
+    "soft": "#1a1a1a", "dim": "#303030", "ghost": "#303030", "placeholder": "#6e6e6e",
+    "danger": "#c00000", "warn": "#9a4a00", "line": "#8c8c8c",
+    "select": "#ffffff", "on_select": "#000000", "on_select_muted": "#303030", "raise": "#e4e4e4",
+    "surround": "#666666",
+}
+THEMES = {"modern": "Modern", "retro": "Retro"}      # Settings › Look › Theme
 ACCENT = COLORS["accent"]
 ACCENT2 = COLORS["accent2"]
 
@@ -7347,18 +7838,58 @@ ACCENTS = {
 }
 
 
+_ACCENT_KEY = "purple"
+_MODERN_FONT: QFont | None = None
+
+
 def apply_accent(key: str, restyle: bool = True):
     """Make `key` the app's accent: the colour table, what widgets paint with, and the stylesheet."""
-    global ACCENT, ACCENT2
-    _name, accent, light, on = ACCENTS.get(key, ACCENTS["purple"])
-    COLORS.update(accent=accent, accent_hover=light, accent2=light, on_accent=on)
+    global ACCENT, ACCENT2, _ACCENT_KEY
+    _ACCENT_KEY = key if key in ACCENTS else "purple"
+    _name, accent, light, on = ACCENTS[_ACCENT_KEY]
+    hover = light
+    if retro():                          # on light grey the lighter accent is too faint for text: a darker one
+        light, hover = QColor(accent).darker(150).name(), accent
+    COLORS.update(accent=accent, accent_hover=hover, accent2=light, on_accent=on)
     ACCENT, ACCENT2 = accent, light
-    exif_panel.ACCENT = accent
+    exif_panel.ACCENT = keys.ACCENT = accent
+    keys.ON_ACCENT = on
+    if restyle:
+        restyle_all()
+
+
+def apply_theme(key: str, restyle: bool = True):
+    """Settings › Look › Theme: switch the colour table, the stylesheet, the typeface and the sizes of the
+    painted widgets, at once."""
+    global THEME, _MODERN_FONT
+    THEME = key if key in THEMES else "modern"
+    COLORS.clear()
+    COLORS.update(RETRO_COLORS if retro() else MODERN_COLORS)
+    keys.RETRO = exif_panel.RETRO = retro()
+    exif_panel.MUTED, exif_panel.TEXT = ("#404040", "#000000") if retro() else ("#85858a", "#bdbdc1")
     qapp = QApplication.instance()
-    if restyle and qapp:
-        qapp.setStyleSheet(make_style())
-        for w in qapp.allWidgets():
-            w.update()
+    if qapp:
+        if _MODERN_FONT is None:
+            _MODERN_FONT = QFont(qapp.font())
+        if retro():                      # a plain, wide sans, like the machines' screens
+            f = QFont(_MODERN_FONT)
+            f.setFamilies(["Arial", "Helvetica"])
+            qapp.setFont(f)
+        else:
+            qapp.setFont(_MODERN_FONT)
+    apply_accent(_ACCENT_KEY, restyle)
+
+
+def restyle_all():
+    """The stylesheet again, then every widget's look-dependent sizes (`retheme`) and paint."""
+    qapp = QApplication.instance()
+    if not qapp:
+        return
+    qapp.setStyleSheet(make_style())
+    for w in qapp.allWidgets():
+        if hasattr(w, "retheme"):
+            w.retheme()
+        w.update()
 
 # Type scale (px): one size per role; names and what is chosen are semibold, the rest regular.
 #   title 20 (light)  ·  card title 15  ·  body 13  ·  small 12  ·  caption 10 (spaced capitals)
@@ -7545,23 +8076,176 @@ QStatusBar::item { border: none; }
 QScrollArea { border: none; }
 """
 
+# The retro look: these rules come after the ones above and win over them (same selectors). Raised things
+# have a light top-left edge and a dark bottom-right one, sunken things the other way round; a chosen
+# button is pressed in and filled with the accent. Type: body 15, small 14, values 16-17, all bold
+# where it names a control. Nothing is see-through.
+RETRO_TEMPLATE = """
+QWidget { font-size: 15px; }
+QToolTip { background: #ffffe1; color: #000000; border: 1px solid #000000; border-radius: 0; padding: 4px 6px; font-size: 14px; }
+QFrame#panel, QFrame#tabPlate, QFrame#toolPlate, QFrame#rollCard, QFrame#syncPop {
+    background: @panel; %RAISED% border-radius: 0; }
+QFrame#toolDiv { background: @edge_lo; }
+
+QLabel#header { color: @text; font-size: 13px; font-weight: 700; letter-spacing: 0.6px; }
+QLabel#hint { color: @dim; font-size: 14px; font-weight: 400; }
+QLabel#settingName, ExportDialog QLabel, ContactSheetDialog QLabel { font-size: 15px; font-weight: 700; }
+QLabel#welcome { font-size: 30px; font-weight: 700; color: @text; letter-spacing: 0; }
+QLabel#pageTitle { font-size: 24px; font-weight: 700; }
+QLabel#title { color: @text; font-size: 16px; background: @field; %SUNKEN% padding: 4px 14px; }
+QLabel#faderTitle { color: @text; font-size: 17px; font-weight: 700; }
+QLabel#rowLabel { color: @text; font-size: 15px; font-weight: 700; }
+QLabel#key { font-size: 14px; color: @accent2; }
+QLabel#faderValue { font-size: 16px; font-weight: 700; color: @muted; background: @field; %SUNKEN%
+                    min-width: 36px; padding: 2px 2px; }
+QLabel#faderValue[edited="true"] { color: @text; font-weight: 700; }
+QFrame#card { background: @button; %RAISED% border-radius: 0; }
+QLabel#cardTitle { font-size: 22px; font-weight: 700; color: @text; border-bottom: 4px solid @accent; }
+QLabel#cardText { font-size: 15px; color: @dim; }
+QLabel#exifTitle { font-size: 17px; font-weight: 700; }
+QLabel#savedNote { color: @accent2; font-size: 14px; font-weight: 700; }
+QLabel#rollTitle { font-size: 16px; font-weight: 700; }
+QLabel#rollSub { font-size: 14px; color: @dim; }
+QLineEdit#rollRename { font-size: 16px; font-weight: 700; padding: 2px 4px; }
+QMenu { background: @panel; color: @text; %RAISED% border-radius: 0; padding: 2px; font-size: 15px; }
+QMenu::item { padding: 8px 20px; border-radius: 0; }
+QMenu::item:selected { background: @accent; color: @on_accent; }
+QMenu::separator { height: 2px; background: @line; margin: 4px 6px; }
+
+QPushButton, QFrame#panel QPushButton, QPushButton#tile, QFrame#panel QPushButton#tile,
+QPushButton#toggle, QFrame#panel QPushButton#toggle, QPushButton#bar, QPushButton#tool, QPushButton#tab,
+QPushButton#barGo, QPushButton#syncMain, QPushButton#syncMore {
+    background: @button; color: @text; %RAISED% border-radius: 0; font-size: 15px; font-weight: 700;
+    letter-spacing: 0; }
+QPushButton { padding: 7px 14px; }
+QPushButton#toggle, QFrame#panel QPushButton#toggle { padding: 6px 12px; }
+QPushButton#bar { padding: 7px 12px; }
+QPushButton#tool, QPushButton#syncMain { padding: 7px 9px; }
+QPushButton#tab { padding: 5px 8px; font-size: 14px; }
+QPushButton:hover, QFrame#panel QPushButton:hover, QPushButton#tile:hover, QFrame#panel QPushButton#tile:hover,
+QPushButton#toggle:hover, QFrame#panel QPushButton#toggle:hover, QPushButton#bar:hover, QPushButton#tool:hover,
+QPushButton#tab:hover, QPushButton#barGo:hover, QPushButton#syncMain:hover, QPushButton#syncMore:hover {
+    background: @button_hover; color: @text; }
+QPushButton:pressed, QFrame#panel QPushButton:pressed, QPushButton#tile:pressed, QFrame#panel QPushButton#tile:pressed,
+QPushButton#toggle:pressed, QFrame#panel QPushButton#toggle:pressed, QPushButton#bar:pressed, QPushButton#tool:pressed,
+QPushButton#tab:pressed, QPushButton#barGo:pressed, QPushButton#syncMain:pressed, QPushButton#syncMore:pressed {
+    background: @button_down; color: @text; %SUNKEN% }
+QFrame#panel QPushButton[on="true"], QPushButton#tile[on="true"], QFrame#panel QPushButton#tile[on="true"],
+QPushButton#toggle:checked, QFrame#panel QPushButton#toggle:checked,
+QPushButton#toggle[on="true"], QFrame#panel QPushButton#toggle[on="true"],
+QPushButton#toggle:checked:hover, QFrame#panel QPushButton#toggle:checked:hover,
+QPushButton#toggle[on="true"]:hover, QFrame#panel QPushButton#toggle[on="true"]:hover,
+QPushButton#bar[on="true"], QPushButton#bar:checked, QPushButton#bar[on="true"]:hover, QPushButton#bar:checked:hover,
+QPushButton#tool[on="true"], QPushButton#tool:checked, QPushButton#tab:checked, QPushButton#tab:checked:hover {
+    background: @accent; color: @on_accent; %SUNKEN% font-weight: 700; }
+QPushButton#toggle[go="true"], QFrame#panel QPushButton#toggle[go="true"], QPushButton#tool[go="true"],
+QPushButton#toggle[go="true"]:hover, QFrame#panel QPushButton#toggle[go="true"]:hover {
+    background: @accent; color: @on_accent; %RAISED% }
+QPushButton:disabled, QFrame#panel QPushButton:disabled, QPushButton#tile:disabled, QPushButton#tool:disabled,
+QPushButton#bar:disabled, QPushButton#toggle:disabled { color: @faint; background: @button; }
+QPushButton#primary, QFrame#panel QPushButton#primary, QPushButton#export {
+    background: @accent; color: @on_accent; %RAISED% border-radius: 0; font-size: 17px; font-weight: 700;
+    letter-spacing: 0.5px; }
+QPushButton#primary { padding: 9px 22px; }
+QPushButton#primary:hover, QFrame#panel QPushButton#primary:hover, QPushButton#export:hover {
+    background: @accent; color: @on_accent; border-color: @edge_hi @edge_lo @edge_lo @edge_hi; }
+QPushButton#primary:pressed, QFrame#panel QPushButton#primary:pressed, QPushButton#export:pressed {
+    background: @accent; color: @on_accent; %SUNKEN% }
+QPushButton#primary:disabled, QFrame#panel QPushButton#primary:disabled, QPushButton#export:disabled {
+    background: @button; color: @faint; }
+QPushButton#export[joined="left"], QPushButton#export[joined="right"], QPushButton#bar[joined="left"],
+QPushButton#bar[joined="right"] { border-radius: 0; }
+QPushButton#fold, QFrame#panel QPushButton#fold { background: @button; color: @text; %RAISED% border-radius: 0;
+    font-size: 16px; font-weight: 700; text-align: left; padding: 6px 10px; }
+QPushButton#fold:hover, QFrame#panel QPushButton#fold:hover { background: @button_hover; color: @text; }
+QPushButton#fold:checked, QFrame#panel QPushButton#fold:checked { background: @button_down; color: @text; %SUNKEN% }
+QPushButton#rollEdit { background: transparent; border: none; padding: 0; }
+QFrame#syncSplit, QFrame#syncSplit:hover { border: none; margin-left: 2px; }
+
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QDateEdit { background: @field; color: @text; %SUNKEN%
+    border-radius: 0; padding: 5px 8px; font-size: 15px; }
+QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus, QDateEdit:focus { background: @field;
+    border-color: @accent; }
+QComboBox::drop-down, QDateEdit::drop-down { width: 26px; }
+QLineEdit[saved="true"], QDateEdit[saved="true"], QComboBox[saved="true"] { background: #fff6b0; color: @text; }
+QDateEdit[inherited="true"] { color: @muted; }
+QListView#completer, QListWidget#placeList, QComboBox QAbstractItemView { background: @field; color: @text;
+    border: 2px solid @edge_lo; border-radius: 0; font-size: 15px; }
+QListView#completer::item, QListWidget#placeList::item { border-radius: 0; }
+QListView#completer::item:selected, QListView#completer::item:hover, QListWidget#placeList::item:selected {
+    background: @accent; color: @on_accent; }
+QSpinBox::up-button, QDoubleSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::down-button {
+    subcontrol-origin: border; width: 18px; background: @button; border: 1px solid @edge_lo; border-radius: 0; margin: 2px 2px 2px 0; }
+QSpinBox::up-button, QDoubleSpinBox::up-button { subcontrol-position: top right; }
+QSpinBox::down-button, QDoubleSpinBox::down-button { subcontrol-position: bottom right; }
+QSpinBox::up-button:pressed, QDoubleSpinBox::up-button:pressed, QSpinBox::down-button:pressed,
+QDoubleSpinBox::down-button:pressed { background: @button_down; }
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow { image: url("@dots/arrow-up.svg"); width: 8px; height: 5px; }
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow { image: url("@dots/arrow-down.svg"); width: 8px; height: 5px; }
+QDoubleSpinBox#straightenAngle { padding: 4px 24px 4px 4px; font-weight: 700; }
+QDoubleSpinBox#straightenAngle::up-button, QDoubleSpinBox#straightenAngle::down-button {
+    width: 18px; background: @button; border: 1px solid @edge_lo; border-radius: 0; margin-right: 1px; }
+QDoubleSpinBox#straightenAngle::up-button:pressed, QDoubleSpinBox#straightenAngle::down-button:pressed {
+    background: @button_down; }
+QDoubleSpinBox#straightenAngle::up-arrow, QDoubleSpinBox#straightenAngle::down-arrow { width: 8px; height: 5px; }
+QDoubleSpinBox#straightenAngle::up-arrow { image: url("@dots/arrow-up.svg"); }
+QDoubleSpinBox#straightenAngle::down-arrow { image: url("@dots/arrow-down.svg"); }
+QCalendarWidget QWidget { background: @field; color: @text; }
+QCalendarWidget QToolButton { background: @button; color: @text; font-size: 15px; font-weight: 700; }
+QCheckBox { spacing: 10px; font-size: 15px; color: @text; }
+QCheckBox:checked { color: @text; }
+QCheckBox::indicator { width: 16px; height: 16px; border-radius: 0; background: @field; %SUNKEN% }
+QCheckBox::indicator:hover { background: @field; }
+QCheckBox::indicator:checked, QCheckBox::indicator:checked:hover { image: url("@dots/check-mark.svg"); }
+QCheckBox::indicator:disabled { background: @panel; }
+
+QListWidget { background: @field; %SUNKEN% border-radius: 0; font-size: 15px; }
+QListWidget::item { padding: 3px 4px; }
+QListWidget#grid::item { padding: 0; }
+QListWidget::item:selected { background: @accent; color: @on_accent; }
+QListWidget#groups { background: @field; %SUNKEN% border-radius: 0; font-size: 15px; }
+QListWidget#groups::item { padding: 6px 8px; }
+QListWidget#groups::item:selected { background: @accent; color: @on_accent; }
+QListWidget#grid { background: @panel; %SUNKEN% border-radius: 0; padding: 4px 8px; font-size: 13px; color: @text; }
+
+QScrollBar:vertical { background: @panel; width: 14px; border: 1px solid @line; }
+QScrollBar:horizontal { background: @panel; height: 14px; border: 1px solid @line; }
+QScrollBar::handle:vertical, QScrollBar::handle:horizontal { background: @button; %RAISED% border-radius: 0; }
+QScrollBar::handle:vertical:hover, QScrollBar::handle:horizontal:hover { background: @button_hover; }
+QStatusBar { background: @panel; color: @text; font-size: 14px; border-top: 2px solid @edge_hi; padding-left: 14px; }
+"""
+
 
 def _accent_dots() -> str:
-    """The checkbox's dot in the current accent (an image the stylesheet points at)."""
+    """The checkbox's dot in the current accent (an image the stylesheet points at), and the retro
+    look's black check mark and arrows."""
     import tempfile
-    folder = Path(tempfile.gettempdir()) / "dumbconvert-accent" / COLORS["accent"].lstrip("#")
+    folder = (Path(tempfile.gettempdir()) / "dumbconvert-accent"
+              / f"{COLORS['accent'].lstrip('#')}-{COLORS['accent2'].lstrip('#')}")
     folder.mkdir(parents=True, exist_ok=True)
+    svg = '<svg xmlns="http://www.w3.org/2000/svg" width="{0}" height="{1}" viewBox="0 0 {0} {1}">{2}</svg>'
     for name, colour in (("check-dot.svg", COLORS["accent"]), ("check-dot-hover.svg", COLORS["accent2"])):
         f = folder / name
         if not f.exists():
-            f.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12">'
-                         f'<circle cx="6" cy="6" r="2.5" fill="{colour}"/></svg>')
+            f.write_text(svg.format(12, 12, f'<circle cx="6" cy="6" r="2.5" fill="{colour}"/>'))
+    for name, w, h, shape in (("check-mark.svg", 14, 14, '<path d="M2.5 7.2 5.8 10.5 11.8 3.5" fill="none" '
+                                                          'stroke="#000" stroke-width="2.4"/>'),
+                              ("arrow-up.svg", 8, 5, '<path d="M0 5 4 0 8 5z" fill="#000"/>'),
+                              ("arrow-down.svg", 8, 5, '<path d="M0 0 4 5 8 0z" fill="#000"/>')):
+        f = folder / name
+        if not f.exists():
+            f.write_text(svg.format(w, h, shape))
     return folder.as_posix()
 
 
 def make_style() -> str:
-    """One typeface everywhere: the system's (San Francisco on a Mac), numbers included."""
-    style = STYLE_TEMPLATE.replace("@icons", (Path(__file__).parent / "icons").as_posix())
+    """One typeface everywhere: the system's (San Francisco on a Mac), numbers included. The retro look
+    adds its own rules after the modern ones."""
+    style = STYLE_TEMPLATE
+    if retro():
+        style += (RETRO_TEMPLATE.replace("%RAISED%", "border: 2px solid; border-color: @edge_hi @edge_lo @edge_lo @edge_hi;")
+                  .replace("%SUNKEN%", "border: 2px solid; border-color: @edge_lo @edge_hi @edge_hi @edge_lo;"))
+    style = style.replace("@icons", (Path(__file__).parent / "icons").as_posix())
     style = style.replace("@dots", _accent_dots())
     for name in sorted(COLORS, key=len, reverse=True):     # accent_hover before accent
         style = style.replace("@" + name, COLORS[name])
@@ -7760,6 +8444,7 @@ def main():
     ui = QFontDatabase.systemFont(QFontDatabase.GeneralFont)
     app.setFont(ui)
     apply_accent(pref("accent"), restyle=False)
+    apply_theme(pref("theme"), restyle=False)
     app.setStyleSheet(make_style())
     win = MainWindow()
     win.show()

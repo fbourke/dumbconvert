@@ -203,7 +203,10 @@ class CropTest(AppTestCase):
         idle(win)
         end = pv.view_rect().width()
         between = [w for w in widths if start + 5 < w < end - 5]
-        self.assertTrue(between, f"the picture jumped to its crop size: {widths}")
+        if app.retro():                               # the retro look places it at once (#22)
+            self.assertFalse(between, f"the picture glided in the retro look: {widths}")
+        else:
+            self.assertTrue(between, f"the picture jumped to its crop size: {widths}")
         names = [b.text() for b in win.toolbar_crop.findChildren(app.QPushButton)]
         self.assertNotIn("Whole Frame", names)
         self.assertIn("Reset", names)
@@ -374,7 +377,7 @@ class RollListTest(AppTestCase):
         # Scrolling past the film stock or development dropdown changed the roll's film
         from PySide6.QtCore import QPointF
         from PySide6.QtGui import QWheelEvent
-        self.win = window(1280, 700)
+        self.win = window(1440, 700)           # wide enough for the rolls column in either look
         self.win.add_rolls([test_roll(2, name=f"Roll {i}") for i in range(5)])
         idle(self.win)
         st = self.win.current.settings
@@ -393,7 +396,7 @@ class RollListTest(AppTestCase):
         self.assertEqual(repr(st), before, "the wheel changed the roll's settings")
 
     def test_an_opened_roll_shows_its_details(self):
-        self.win = window(1280, 700)
+        self.win = window(1440, 700)           # wide enough for the rolls column in either look
         self.win.add_rolls([test_roll(2, name=f"Roll {i}") for i in range(5)])
         idle(self.win)
         g = self.win.groups[-1]
@@ -1045,8 +1048,12 @@ class RefineTabsTest(AppTestCase):
             pump(0.01)
             seen_h.append(win.more_body.height())
             seen_pos.append(win.refine_bar._pos)
-        self.assertTrue(any(heights[2] < h < heights[1] for h in seen_h), "the height jumped instead of gliding")
-        self.assertTrue(any(2.0 > x > 1.0 for x in seen_pos), "the highlight jumped instead of gliding")
+        glided = (any(heights[2] < h < heights[1] for h in seen_h), any(2.0 > x > 1.0 for x in seen_pos))
+        if app.retro():                               # the retro look changes at once (#22)
+            self.assertEqual(glided, (False, False), "the retro look still glides")
+        else:
+            self.assertTrue(glided[0], "the height jumped instead of gliding")
+            self.assertTrue(glided[1], "the highlight jumped instead of gliding")
         pump(0.5)
         self.assertEqual(win.refine_bar._pos, 1.0)
         bar = win.refine_bar                        # a click on a name chooses it
@@ -1393,7 +1400,8 @@ class TopRowAndAccentTest(AppTestCase):
         self.assertIs(win.save_btn.parent(), win.tab_plate, "the save icon is not part of the tab bar")
         self.assertEqual(win.export_wrap.width(), win.right_stack.width())
         self.assertEqual(x(win.export_btn), x(win.right_stack) + 11, "Export does not start at the panels' edge")
-        self.assertEqual(x(win.export_more) + win.export_more.width(), x(win.right_stack) + win.right_stack.width() - 21)
+        self.assertEqual(x(win.export_more) + win.export_more.width(),
+                         x(win.right_stack) + win.right_stack.width() - win.scroll_room() - 11)
         centre = x(win.title_box) + win.title_box.width() / 2
         photo = x(win.stack) + win.stack.width() / 2
         self.assertLess(abs(centre - photo), 2, "the file name is not over the photo")
@@ -1431,6 +1439,38 @@ class TopRowAndAccentTest(AppTestCase):
         dots = app._accent_dots()
         self.assertIn(app.ACCENTS["gold"][1], (app.Path(dots) / "check-dot.svg").read_text())
         self.assertEqual(set(app.ACCENTS), {"purple", "blue", "gold", "teal"})
+
+
+class ThemeTest(AppTestCase):
+    """Settings › Look › Theme (#22): the retro look, light grey with big plain controls, is a choice that applies
+    at once, is remembered, and goes back to the modern look exactly."""
+
+    def test_switching_the_style_and_back(self):
+        start = app.THEME                            # the suite can run in either look (support.py)
+        self.addCleanup(lambda: (app.set_pref("theme", start), app.apply_theme(start)))
+        win = self.open_roll(2)
+        win.set_theme("modern")
+        win.set_tab(3)
+        qapp = QApplication.instance()
+        modern_sheet, modern_colors = qapp.styleSheet(), dict(app.COLORS)
+        tabs = win.theme_tabs
+        QTest.mouseClick(tabs, Qt.LeftButton, pos=QPoint(int(tabs.width() * 3 / 4), tabs.height() // 2))
+        self.assertEqual(app.pref("theme"), "retro")
+        self.assertTrue(app.retro())
+        self.assertNotEqual(qapp.styleSheet(), modern_sheet, "the stylesheet did not change")
+        self.assertEqual(app.COLORS["text"], "#000000", "retro text is black on grey")
+        self.assertEqual(app.COLORS["accent"], modern_colors["accent"], "the chosen accent was lost")
+        self.assertEqual(app.motion(200), 0, "the retro look still animates")
+        surround = app.QColor(app.COLORS["surround"])
+        self.assertTrue(surround.red() == surround.green() == surround.blue(), "the photo's surround is not neutral")
+        self.assertGreaterEqual(win.export_btn.minimumHeight(), 44, "the retro look's main button is not big")
+        self.assertGreaterEqual(min(t.minimumHeight() for t in win._tiles), 36, "the retro look's buttons are small")
+        self.assertLessEqual(win.minimumSizeHint().width(), 1440, "the retro look does not fit a 1440 px wide screen")
+        QTest.mouseClick(tabs, Qt.LeftButton, pos=QPoint(int(tabs.width() / 4), tabs.height() // 2))
+        self.assertEqual(app.pref("theme"), "modern")
+        self.assertEqual(qapp.styleSheet(), modern_sheet)
+        self.assertEqual(app.COLORS, modern_colors)
+        self.assertEqual((win.left.minimumWidth(), win.export_btn.minimumHeight()), (280, 36), "sizes did not go back")
 
 
 class FilmFirstTest(AppTestCase):
