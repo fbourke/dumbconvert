@@ -2430,7 +2430,8 @@ class PreviewLabel(QLabel):
         self._spin_timer.timeout.connect(self._tick_spin)
         self._press: QPointF | None = None
         self._panned = False
-        self._brush_delta = 0                # Alt + scroll not yet turned into brush steps (1/8 degrees)
+        self._brush_delta = 0                # scroll not yet turned into heal brush steps (1/8 degrees)
+        self.space_pan = False               # Space held while healing: drag moves the photo, a click heals nothing
         self._hint_timer = QTimer(singleShot=True, interval=1200)
         self._hint_timer.timeout.connect(self.update)
 
@@ -2855,7 +2856,7 @@ class PreviewLabel(QLabel):
         self.refresh()
 
     def wheelEvent(self, e):
-        """Cmd + scroll zooms; scroll pans a zoomed picture; Alt + scroll sizes the heal brush."""
+        """Cmd + scroll zooms; scroll pans a zoomed picture, or sizes the brush while healing."""
         if not self.source:
             return super().wheelEvent(e)
         self.handle_wheel(e, e.position())
@@ -2864,7 +2865,7 @@ class PreviewLabel(QLabel):
         dy = e.angleDelta().y()
         if e.modifiers() & Qt.ControlModifier:           # Cmd on a Mac
             self.zoom_at(self.zoom * (1.0015 ** dy), pos)
-        elif self.heal_mode and e.modifiers() & Qt.AltModifier:
+        elif self.heal_mode:                             # like Lightroom: scroll sizes the brush (Alt too)
             # One step per wheel notch (120); a trackpad's many small deltas add up, and its
             # zero-delta begin / end events do nothing (they used to shrink the brush)
             self._brush_delta += dy or e.angleDelta().x()
@@ -2883,9 +2884,15 @@ class PreviewLabel(QLabel):
         y = min(max((pos.y() - r.y()) / max(r.height(), 1), 0.0), 1.0)
         return QPointF(x, y)
 
+    def set_space_pan(self, on: bool):
+        """Space held while healing, as in Lightroom: the hand that moves a zoomed photo."""
+        self.space_pan = on and self.heal_mode
+        if self.heal_mode and self._press is None:
+            self.setCursor(Qt.OpenHandCursor if self.space_pan else Qt.CrossCursor)
+
     def mousePressEvent(self, e):
-        if self.heal_mode and self.source and self.view_rect().contains(e.position()):
-            self.heal_clicked.emit(self._norm(e.position()))
+        if self.heal_mode and self.source and e.button() == Qt.LeftButton:   # click: heal (on release); drag: pan
+            self._press, self._panned = e.position(), False
             return
         if self.area_mode and self.source:
             if e.button() == Qt.RightButton:
@@ -2940,6 +2947,12 @@ class PreviewLabel(QLabel):
             self.refresh()
             return
         if self._press is not None:
+            if self.heal_mode:
+                if not self._panned and not self.space_pan and self.view_rect().contains(self._press):
+                    self.heal_clicked.emit(self._norm(self._press))
+                self._press = None
+                self.set_space_pan(self.space_pan)        # the tool's cursor again
+                return
             if not self._panned and self.view_rect().contains(e.position()):
                 self.toggle_zoom(e.position())
             self._press = None
@@ -3556,8 +3569,13 @@ class MainWindow(QMainWindow):
         t = e.type()
         if t == QEvent.ApplicationDeactivate:
             self._set_adjusting(None)
+            self.preview.set_space_pan(False)
         if t not in (QEvent.KeyPress, QEvent.KeyRelease, QEvent.ShortcutOverride):
             return super().eventFilter(obj, e)
+        if self.preview.heal_mode and e.key() == Qt.Key_Space and not self._typing():
+            if t != QEvent.ShortcutOverride and not e.isAutoRepeat():
+                self.preview.set_space_pan(t == QEvent.KeyPress)
+            return True
         if (self.main_stack.currentIndex() != 0 or QApplication.activeWindow() is not self or self._typing()
                 or self.preview.crop_mode or self.preview.heal_mode or self.preview.area_mode):
             return super().eventFilter(obj, e)
@@ -3818,7 +3836,7 @@ class MainWindow(QMainWindow):
         split_row.addWidget(split_div)
         split_row.addWidget(self.sync_gear)
         self.heal_btn = button("Heal", self.toggle_heal, "tool")
-        self._tip(self.heal_btn, "Heal dust: click each speck to remove it; Alt+scroll changes the brush size", "heal")
+        self._tip(self.heal_btn, "Heal dust: click each speck to remove it; scroll changes the brush size", "heal")
         self.area_btn = button("Clean", self.toggle_heal_area, "tool")
         self._tip(self.area_btn, "Clean an area: draw around a part of the photo; dust and scratches inside it are removed", "heal_area")
         self.original_btn = button("Original", self.toggle_original, "tool")
@@ -6486,6 +6504,7 @@ class MainWindow(QMainWindow):
             if self.preview.area_mode:
                 self.toggle_heal_area()
         self.preview.heal_mode = on
+        self.preview.set_space_pan(False)
         self.preview.setCursor(Qt.CrossCursor)
         if not on:
             self.preview._update_cursor()
@@ -6497,8 +6516,8 @@ class MainWindow(QMainWindow):
         self._tool_lock(on, ("heal", "brush_smaller", "brush_bigger", "zoom", "escape", "undo", "redo"), self.heal_btn)
         if on:
             brush = " / ".join(k for k in (self.key_for("brush_smaller"), self.key_for("brush_bigger")) if k)
-            self.statusBar().showMessage(f"Heal dust: click each speck · {brush + ' or ' if brush else ''}Alt+scroll "
-                                         "for brush size · zoom with "
+            self.statusBar().showMessage(f"Heal dust: click each speck · scroll{' or ' + brush if brush else ''} "
+                                         "for brush size · drag (or hold Space) to move · zoom with "
                                          f"{self.key_for('zoom') or 'a click'} or {keys.MOD}+scroll · {self.key_for('heal') or 'the button'} or Esc when done")
             self._ensure_uv()
         else:

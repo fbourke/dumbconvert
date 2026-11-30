@@ -297,12 +297,51 @@ class HealInWindowTest(AppTestCase):
         self.assertGreater(abs(int(after[int(y * h), int(x * w)].max()) - int(before[int(y * h), int(x * w)].max())), 30)
 
 
-    def alt_scroll(self, dy, phase=Qt.ScrollUpdate):
+    def alt_scroll(self, dy, phase=Qt.ScrollUpdate, modifiers=Qt.AltModifier):
         pv = self.win.preview
         pos = QPointF(pv.rect().center())
         ev = QWheelEvent(pos, QPointF(pv.mapToGlobal(pos.toPoint())), QPoint(0, dy // 4), QPoint(0, dy),
-                         Qt.NoButton, Qt.AltModifier, phase, False)
+                         Qt.NoButton, modifiers, phase, False)
         QApplication.sendEvent(pv, ev)
+
+    def test_scroll_sizes_the_brush_like_lightroom(self):
+        """Review on #17: no key needed, scroll alone sizes the brush (and doesn't move a zoomed photo)."""
+        win = self.open_frame()
+        win.toggle_heal()
+        idle(win)
+        pv = win.preview
+        pv.zoom_at(3.0)
+        view, size = pv.view_rect(), win.heal_size
+        self.alt_scroll(120, modifiers=Qt.NoModifier)
+        self.assertAlmostEqual(win.heal_size, size * 1.15)
+        self.assertEqual(pv.view_rect(), view, "scrolling moved the photo while healing")
+
+    def test_drag_moves_a_zoomed_photo_click_heals(self):
+        """With scroll on the brush, a drag moves the zoomed photo (a click still heals); holding Space,
+        as in Lightroom, only moves it."""
+        win = self.open_frame()
+        win.toggle_heal()
+        idle(win)
+        pv = win.preview
+        pv.zoom_at(3.0)
+        c = pv.rect().center()
+        view = pv.view_rect()
+        QTest.mousePress(pv, Qt.LeftButton, Qt.NoModifier, c)
+        QTest.mouseMove(pv, c + QPoint(40, 30))
+        QTest.mouseRelease(pv, Qt.LeftButton, Qt.NoModifier, c + QPoint(40, 30))
+        idle(win)
+        self.assertNotEqual(pv.view_rect(), view, "the drag did not move the photo")
+        self.assertEqual(len(win.current.settings.heal_spots), 0, "the drag healed a spot")
+        QTest.keyPress(pv, Qt.Key_Space)
+        self.assertEqual(pv.cursor().shape(), Qt.OpenHandCursor)
+        QTest.mouseClick(pv, Qt.LeftButton, Qt.NoModifier, c)
+        QTest.keyRelease(pv, Qt.Key_Space)
+        idle(win)
+        self.assertEqual(len(win.current.settings.heal_spots), 0, "a click with Space held healed a spot")
+        self.assertIs(win.current, win.photos[0], "Space moved to the next frame while healing")
+        QTest.mouseClick(pv, Qt.LeftButton, Qt.NoModifier, c)
+        idle(win)
+        self.assertEqual(len(win.current.settings.heal_spots), 1)
 
     def test_trackpad_alt_scroll_sizes_the_brush(self):
         """A trackpad gesture (begin, small steps, end) grows the brush by what it adds up to;
