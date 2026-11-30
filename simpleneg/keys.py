@@ -103,6 +103,8 @@ GROUP_NAMES = {"frames": "Frames", "density": "Density", "cyan": "Colour", "mage
 GROUP_COLORS = {"frames": "#1b8796", "density": "#77797f", "cyan": "#1c8fc0", "magenta": "#c4196a",
                 "yellow": "#d9c400", "tone": "#5b5e66", "geometry": "#2f8f5b", "view": "#6b7d8f",
                 "other": "#4a4c52"}
+RETRO = False                        # Settings › Look › Theme › Retro (set by the app): grey bevelled caps, black legends
+ACCENT, ON_ACCENT = "#7350c8", "#ffffff"     # the app's accent and the text on it (set by the app)
 
 # The six corrections sit under the left hand and never make it move: hold one of them and press
 # up or down with the right hand (Shift for a 4x step), like a lab scanner's colour keys.
@@ -229,6 +231,9 @@ class KeyboardView(QWidget):
         caps, unit = self._layout()
         self._caps = caps
         p = QPainter(self)
+        if RETRO:
+            self._paint_retro(p, caps, unit)
+            return
         p.setRenderHint(QPainter.Antialiasing)
         small, big = QFont(), QFont()
         small.setPixelSize(max(8, int(unit * 0.17)))
@@ -253,6 +258,37 @@ class KeyboardView(QWidget):
                 p.setFont(big)
                 p.setPen(QColor("#000000" if selected else "#bdbdc1"))
                 p.drawText(rect.adjusted(2, unit * 0.16, -2, 0), Qt.AlignCenter, action.short)
+        p.end()
+
+    def _paint_retro(self, p: QPainter, caps, unit: float):
+        """The retro look: light grey raised caps with black legends, the action in bold over a strip of its
+        group's colour; the selected key pressed in and filled with the accent."""
+        small, big = QFont(), QFont()
+        small.setPixelSize(max(9, int(unit * 0.19)))
+        big.setPixelSize(max(10, int(unit * 0.23)))
+        big.setBold(True)
+        for rect, name, label in caps:
+            action = ACTION_BY_ID.get(self.bindings.get(name, "")) if name else None
+            selected = bool(name) and name == self.selected
+            face = ACCENT if selected else "#e8e8e8" if action else "#d2d2d2" if name else "#bcbcbc"
+            hi, lo = ("#404040", "#ffffff") if selected else ("#ffffff", "#404040")
+            r = rect.toAlignedRect()
+            p.fillRect(r, QColor(face))
+            p.fillRect(r.left(), r.top(), r.width(), 2, QColor(hi))
+            p.fillRect(r.left(), r.top(), 2, r.height(), QColor(hi))
+            p.fillRect(r.left(), r.bottom() - 1, r.width(), 2, QColor(lo))
+            p.fillRect(r.right() - 1, r.top(), 2, r.height(), QColor(lo))
+            ink = QColor(ON_ACCENT if selected else "#000000" if name else "#6a6a6a")
+            if action:                             # the group's colour, as a strip along the bottom
+                p.fillRect(QRectF(rect.left() + 4, rect.bottom() - 7, rect.width() - 8, 4), QColor(GROUP_COLORS[action.group]))
+            p.setFont(small)
+            p.setPen(ink)
+            p.drawText(rect.adjusted(unit * 0.1, unit * 0.06, 0, 0), Qt.AlignLeft | Qt.AlignTop, label)
+            if action and rect.height() > unit * 0.45:
+                p.setFont(big)
+                short = rect.height() < unit * 0.7         # the F row: the action to the right of the legend
+                p.drawText(rect.adjusted(unit * 0.45, 0, -unit * 0.08, -4) if short else rect.adjusted(2, unit * 0.14, -2, -4),
+                           (Qt.AlignRight | Qt.AlignVCenter) if short else Qt.AlignCenter, action.short)
         p.end()
 
     def _key_at(self, pos) -> tuple[str | None, str]:
@@ -332,14 +368,11 @@ class BindingsPage(QWidget):
         self.actions = QListWidget()
         self.actions.setObjectName("groups")
         self.actions.itemClicked.connect(self._assign)
-        none = QListWidgetItem("Nothing")
+        none = self._none = QListWidgetItem("Nothing")       # quiet rows: coloured in retheme
         none.setData(Qt.UserRole, "")
-        none.setForeground(QColor("#9a9aa0"))
         self.actions.addItem(none)
         group = None
-        caps_font = QFont()
-        caps_font.setPixelSize(10)
-        caps_font.setLetterSpacing(QFont.AbsoluteSpacing, 1.6)
+        self._heads: list[QListWidgetItem] = []
         for a in ACTIONS:
             section = "Hold, then ↑ / ↓" if a.adjust else ("One step per press" if a.repeat and a.shift == "4× step"
                                                             else GROUP_NAMES[a.group])
@@ -347,8 +380,7 @@ class BindingsPage(QWidget):
                 group = section
                 head = QListWidgetItem(group.upper())
                 head.setFlags(Qt.NoItemFlags)
-                head.setFont(caps_font)
-                head.setForeground(QColor("#6f7177"))
+                self._heads.append(head)
                 self.actions.addItem(head)
             item = QListWidgetItem(a.label + (f"   (Shift: {a.shift})" if a.shift else ""))
             item.setData(Qt.UserRole, a.id)
@@ -359,7 +391,7 @@ class BindingsPage(QWidget):
         self.actions.verticalScrollBar().setSingleStep(12)
         reset = QPushButton("Reset All to Defaults")
         reset.clicked.connect(self.reset_defaults)
-        panel = QFrame()                 # the picker sits on a black panel, like the app's other sections
+        panel = self._panel = QFrame()   # the picker sits on a black panel, like the app's other sections
         panel.setObjectName("panel")
         right = QVBoxLayout(panel)
         right.setContentsMargins(14, 14, 14, 14)
@@ -367,7 +399,7 @@ class BindingsPage(QWidget):
         right.addWidget(self.key_title)
         right.addWidget(self.actions, 1)
         right.addWidget(reset)
-        panel.setFixedWidth(300)
+        self.retheme()
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(18, 14, 18, 14)
@@ -375,6 +407,19 @@ class BindingsPage(QWidget):
         lay.addLayout(left, 1)
         lay.addWidget(panel)
         self._refresh()
+
+    def retheme(self):
+        """Settings › Look › Theme (called by the app): the picker's width and its list's quiet rows."""
+        self._panel.setFixedWidth(360 if RETRO else 300)
+        self.actions.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff if RETRO else Qt.ScrollBarAsNeeded)
+        self._none.setForeground(QColor("#404040" if RETRO else "#9a9aa0"))
+        caps_font = QFont()
+        caps_font.setPixelSize(12 if RETRO else 10)
+        caps_font.setBold(RETRO)
+        caps_font.setLetterSpacing(QFont.AbsoluteSpacing, 0.8 if RETRO else 1.6)
+        for head in self._heads:
+            head.setFont(caps_font)
+            head.setForeground(QColor("#000000" if RETRO else "#6f7177"))
 
     def keyPressEvent(self, e):
         """Pressing a real key selects it, including keys that aren't on the drawing."""
