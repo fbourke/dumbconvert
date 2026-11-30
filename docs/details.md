@@ -67,6 +67,21 @@ Always the same (Ctrl instead of Cmd on Windows and Linux): Cmd+Z / Cmd+Shift+Z 
 (then any correction changes them all), Cmd+E export, Esc to leave a text field. Letters typed in text fields
 never change the picture.
 
+## Theme: Modern or Retro
+
+**Settings ▸ Look ▸ Theme** changes how the whole window looks, at once, and is remembered. Every control,
+key and step stays the same.
+
+- **Modern** (the default): dark and quiet, so the photo stands out.
+- **Retro**: after the order screens of 90s lab scanners, for reading at a glance on a small screen.
+  Light grey plates with raised and sunken edges, bold black type (15 px and up), every button named in
+  words, values as numbers in white boxes, and the chosen button pressed in and filled with the accent.
+  The filmstrip shows each frame's number and its D, C, M and Y steps under it, the colour ones over a
+  strip of their colour, like the faders' values. Nothing glides or fades.
+  The photo sits in a neutral grey (R = G = B, L\* 43), so the light plates around it neither tint
+  the picture nor make it look darker than it is. The columns are wider, so the photo is a little
+  smaller, and the rolls column hides below a 1360 px wide window (1200 px in Modern).
+
 ## Zoom
 
 Check grain, focus and dust like in Lightroom: **Z** or a click toggles between Fit and 100% (one scan pixel per
@@ -175,6 +190,7 @@ does not fit continues on a second sheet. The sheet is drawn by NegPy's contact-
 | Pick Grey (W) | DumbConvert's own: sets C/M/Y so the clicked spot comes out grey |
 | (automatic) Film crosstalk | From the roll's film stock (`crosstalk_matrix`), the film's own dye matrix under either light |
 | Settings ▸ Scanning light | White (a broadband panel: camera white balance in the decode, dye separation 1.1) or RGB (separate LEDs: a linear decode, no extra separation) |
+| Settings ▸ Theme | Modern (dark, the default) or Retro (light grey, big plain controls; see Theme above). Only the look changes |
 | Settings ▸ Accent | The colour of what is chosen: purple, blue, gold or teal |
 
 ## Saving a session
